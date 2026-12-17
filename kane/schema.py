@@ -14,10 +14,10 @@ MESSAGE_TYPES = ["sale", "return", "correction", "void", "prompt_answer", "price
                  "debt", "debt_payment", "question", "settings", "help", "other"]
 INTENTS = ["total_revenue", "sales_count", "top_products", "product_summary", "compare_periods", "best_day",
            "price_lookup", "list_flags", "recent_sales", "who_owes", "customer_balance", "credit_total",
-           "reminder_draft", "unknown"]
+           "reminder_draft", "explain_amount", "exchange_rate", "unknown"]
 RANGES = ["today", "yesterday", "this_week", "last_week", "this_month", "last_month", "last_7_days", "all_time"]
 SETTINGS_ACTIONS = ["summary_time", "currency", "export", "delete_all", "quiet", "keep", "stop", "start",
-                    "training_on", "training_off"]
+                    "training_on", "training_off", "language"]
 
 
 def _nullable(schema: dict) -> dict:
@@ -62,6 +62,7 @@ PARSE_SCHEMA = _obj({
         "product_to": {**S_STR_N, "description": "Right product word, 'oil' in the example."},
         "new_items": {"type": "array", "items": ITEM_SCHEMA},
         "new_total": S_NUM_N,
+        "currency_raw": {**S_STR_N, "description": "Currency word, only when the correction names one."},
     })),
     "prompt_answer": _nullable(_obj({
         "answer": {"type": "string", "enum": ["yes", "no", "skip", "value"]},
@@ -150,6 +151,7 @@ class Correction(BaseModel):
     product_to: str | None = None
     new_items: list[Item] = Field(default_factory=list)
     new_total: float | None = None
+    currency_raw: str | None = None          # the currency word, when the correction names one
 
 
 class PromptAnswer(BaseModel):

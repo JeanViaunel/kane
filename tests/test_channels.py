@@ -6,7 +6,7 @@ import datetime as dt
 import httpx
 import pytest
 
-from kane import channels, clock, sms, summary, telegram
+from kane import catalog, channels, clock, sms, summary, telegram
 from kane.config import reset_settings
 from kane.db import fetchval, transaction
 from kane.main import app
@@ -14,6 +14,7 @@ from tests.conftest import Chat
 
 pytestmark = pytest.mark.db
 PHONE = "+50937000001"
+keyboards: list = []      # the buttons sent with each message in `sent`
 
 
 async def qval(sql, *args):
@@ -35,9 +36,11 @@ def env(monkeypatch):
 @pytest.fixture
 def sent(monkeypatch):
     out = []
+    keyboards.clear()
 
-    async def fake(channel, address, body):
+    async def fake(channel, address, body, buttons=None):
         out.append((channel, address, body))
+        keyboards.append(buttons)
         return "sent", None
     monkeypatch.setattr(channels, "send", fake)
     return out
@@ -97,6 +100,43 @@ def test_telegram_updates_are_parsed():
     voice = update(voice={"file_id": "F"})
     del voice["message"]["text"]
     assert telegram.parse_update(voice).media_id == "F"
+
+
+async def test_every_menu_command_does_what_it_says(db, env, sent):
+    env(ALLOWED_TELEGRAM_IDS="42")
+    c = ChannelChat("telegram", "tg:42")
+    await c.signup()
+    await c.send("2 diri 60")
+    await c.send("Jan pran 1 lwil 40 a kredi")
+
+    async def tap(command):
+        return await c.say(telegram.parse_update(update(command)).text)
+    assert "100 gourdes" in await tap("/total") and "100 gourdes" in await tap("/semen@KaneBot")
+    assert "Jan" in await tap("/kredi")
+    assert "/r/" in await tap("/done")
+    assert await tap("/ed") == catalog.t("help")
+    await tap("/anile")
+    assert await qval("select count(*) from sale_events where status = 'voided'") == 1
+    assert telegram.parse_update(update("/")).text == "/"
+
+
+async def test_buttons_follow_the_conversation(db, env, sent):
+    env(ALLOWED_TELEGRAM_IDS="42")
+    c = ChannelChat("telegram", "tg:42")
+    seen = []
+    for t in ["Bonjou", "Mari, m vann diri", "Gourdes", "7pm", "Ui"]:
+        await c.send(t)
+        seen.append(keyboards[-1])
+    assert seen[0] == [["Kreyòl", "Français", "English"]] and seen[1] == [["Gourdes", "Haitian dollars"]] and seen[3] == [["Yes", "No"]]
+    assert seen[4][0] == ["Today's total", "This week's total"]          # signed up: the menu
+    await c.send("2 diri 60")
+    total = telegram.parse_update(update(seen[4][0][0])).text
+    assert "60 gourdes" in await c.say(total)
+    await c.send("EFASE TOUT")
+    assert keyboards[-1] == [["DELETE", "No"]]
+    await c.send("DELETE")
+    await c.send("YES DELETE")
+    assert keyboards[-1] == [] and await qval("select count(*) from sellers") == 0
 
 
 async def test_telegram_is_closed_until_ids_are_listed(db, env, sent):

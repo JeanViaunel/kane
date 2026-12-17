@@ -23,6 +23,16 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
 
 - **Totals always come from the database**, never from the model. The model only turns words into fields;
   every amount it returns must appear in the message, or it is dropped.
+- **Small talk is the one exception to fixed texts** (`kane/smalltalk.py`, DeepSeek only): greetings and unclear messages get
+  a short model-written reply in the seller's chosen language.
+- **Guardrails**: off-topic, harmful, privacy and distress messages get a fixed text. Model replies with invented numbers,
+  links, code or "I saved it" are dropped. Chat stops for the day after 5 refusals or 30 replies; messages over
+  `MAX_MESSAGE_CHARS` are refused; past `DAILY_LLM_BUDGET_USD` the rules parser takes over. Test them after any prompt or
+  model change: `python scripts/eval_guardrails.py --runs 3`.
+- **The dollar rate** comes from the central bank (BRH) page every 3 hours, then ExchangeRate-API, then currency-api
+  (`kane/rates.py`). A sale keeps the gourdes it was saved with.
+- **The model sees the recent chat** (last 6 messages, 2 hours) so follow-ups like "e yè?" work; amounts still have to be in the
+  new message. `scripts/eval_conversations.py` plays whole conversations with the real model in a test database.
 - **Confirm mode for everyone** in the pilot: each sale gets a read-back reply.
 - **Kanè never contacts customers.** Reminders are drafts sent to the seller to forward.
 - **Daily summary only inside WhatsApp's 24-hour window** (no paid templates in this version), and none on a day with no sales.
@@ -66,7 +76,8 @@ python -m kane.migrate
 uvicorn kane.main:app --reload
 ```
 
-Without an `ANTHROPIC_API_KEY`, set `PARSER_MODE=rules` to use the built-in parser.
+To use DeepSeek instead of Claude, set `PARSER_MODE=deepseek` and `DEEPSEEK_API_KEY`.
+Without any key, set `PARSER_MODE=rules` to use the built-in parser.
 
 ## Channels
 

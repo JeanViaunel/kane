@@ -79,3 +79,72 @@ async def test_whole_conversation_is_kreyol(db):
         assert "vant" in csv and "wi" in csv
         gone = await h.get("/r/not-a-token")
         assert gone.status_code == 404 and "Lyen sa a pa mache ankò" in gone.text
+
+
+# --- choosing a language -------------------------------------------------------------------
+
+def test_french_covers_every_message_with_the_same_blanks():
+    import re
+    from kane.catalog_fr import FRENCH
+    assert FRENCH.keys() == catalog.CATALOG.keys()
+    for key, (kreyol, _) in catalog.CATALOG.items():
+        assert set(re.findall(r"{\w+}", FRENCH[key])) == set(re.findall(r"{\w+}", kreyol)), key
+
+
+@pytest.mark.parametrize("text,want", [
+    ("Eskew pale lot lang ?", "ask"), ("chanje lang", "ask"), ("LANGUE", "ask"), ("Français", "fr"), ("parlez-vous français ?", "ask"),
+    ("English", "en"), ("do you speak English?", "ask"), ("pale kreyòl", "ask"), ("Kreyòl", "ht"),
+    ("2 diri 100", None), ("Bonjou", None), ("Jan pale ak mwen", None), ("konbyen m fè jodi a?", None)])
+def test_language_requests(text, want):
+    from kane.rules_parser import language_request
+    assert language_request(text) == want
+
+
+@pytest.mark.db
+async def test_seller_switches_language_and_others_keep_theirs(db):
+    catalog.LANG = 0
+    mari, jan = Chat("+50937000001"), Chat("+50937000002")
+    await mari.signup()
+    await jan.signup()
+    assert "franse" in await mari.say("Eskew pale lot lang ?")
+    assert "en français" in await mari.say("Français")
+    assert "Enregistré ✓" in await mari.say("2 diri 60")
+    assert "Anrejistre ✓" in await jan.say("2 diri 60")
+    assert "Aujourd'hui : 60 gourdes" in await mari.say("konbyen m fè jodi a?")
+    clock.set_now(dt.datetime(2026, 12, 25, 0, 5, tzinfo=dt.timezone.utc))
+    texts = [o["text"] for o in await summary.run_due()]
+    assert any("Bonsoir" in t for t in texts) and any("Bonswa" in t for t in texts)
+    assert "EFFACER" in await mari.say("TOUT EFFACER")
+    assert "OUI EFFACER" in await mari.say("EFFACER")
+    assert "effacées" in await mari.say("OUI EFFACER")
+
+
+@pytest.mark.db
+async def test_language_can_change_during_signup(db):
+    catalog.LANG = 0
+    c = Chat()
+    await c.send("Bonjou")
+    await c.send("Mari, m vann diri")
+    r = await c.say("English")
+    assert "answer in English" in r and "Thanks Mari!" in r
+    for t in ["gourdes", "7pm"]:
+        await c.send(t)
+    assert "All set" in await c.say("yes")
+
+
+@pytest.mark.db
+async def test_ui_means_yes(db):
+    c = Chat()
+    for t in ["Bonjou", "Mari, m vann diri", "goud", "7è"]:
+        await c.send(t)
+    assert "All set" in await c.say("Ui")
+
+
+@pytest.mark.db
+async def test_writing_in_another_language_does_not_change_the_replies(db):
+    catalog.LANG = 0
+    c = Chat()
+    await c.signup()
+    for text in ["sold 2 rice 60", "how much did I make today?", "who owes me?", "help"]:
+        for r in await c.send(text):
+            _assert_kreyol(r)

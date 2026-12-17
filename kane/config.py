@@ -51,15 +51,26 @@ class Settings:
     test_page_enabled: bool = field(default_factory=lambda: _bool("TEST_PAGE_ENABLED", False))
 
     # Parser (§9, §15.1)
-    parser_mode: str = field(default_factory=lambda: os.environ.get("PARSER_MODE", "claude"))  # claude | rules
+    parser_mode: str = field(default_factory=lambda: os.environ.get("PARSER_MODE", "claude"))  # claude | deepseek | rules
     parser_model: str = field(default_factory=lambda: os.environ.get("PARSER_MODEL", "claude-haiku-5-5"))
     parser_escalation_model: str = field(default_factory=lambda: os.environ.get("PARSER_ESCALATION_MODEL", "claude-sonnet-5-5"))
     parser_effort: str = field(default_factory=lambda: os.environ.get("PARSER_EFFORT", "low"))
     anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""))
+    deepseek_api_key: str = field(default_factory=lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
+    deepseek_model: str = field(default_factory=lambda: os.environ.get("DEEPSEEK_MODEL") or "deepseek-flash")
+    deepseek_escalation_model: str = field(default_factory=lambda: os.environ.get("DEEPSEEK_ESCALATION_MODEL") or "deepseek-v4-pro")
+    deepseek_effort: str = field(default_factory=lambda: os.environ.get("DEEPSEEK_EFFORT") or "low")  # none | low | high | max
 
     # Voice notes (§4.3). Empty key = voice notes get a polite "please type it" reply.
     assemblyai_api_key: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_API_KEY", ""))
     assemblyai_speech_model: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_SPEECH_MODEL", ""))
+
+    # Guardrails: past this much model spend in a UTC day, the built-in rules parser takes over until midnight.
+    daily_llm_budget_usd: float = field(default_factory=lambda: _float("DAILY_LLM_BUDGET_USD", 1.0))
+    max_message_chars: int = field(default_factory=lambda: int(os.environ.get("MAX_MESSAGE_CHARS") or 800))
+
+    # Voice notes in English through DeepSeek's speech API (needs DEEPSEEK_API_KEY). It doesn't know Kreyòl.
+    deepseek_voice: bool = field(default_factory=lambda: _bool("DEEPSEEK_VOICE", False))
 
     # Money
     usd_htg_rate: float = field(default_factory=lambda: _float("USD_HTG_RATE", 131.0))

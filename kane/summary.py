@@ -61,6 +61,7 @@ async def run_due(force_seller_id=None) -> list[dict]:
         lnow = local_now(seller)
         if lnow.time() < seller["summary_time"] and force_seller_id is None:
             continue
+        C.use(seller["language"])
         box = Outbox()
         async with transaction() as conn:
             await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{seller['id']}"),))

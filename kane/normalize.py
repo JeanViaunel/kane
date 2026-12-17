@@ -207,6 +207,19 @@ def currency_of(raw: str | None) -> str | None:
     return None
 
 
+_CURRENCY_ANSWER = re.compile(r"(?:(?:non|no|wi|ui|yes|oui|men|se|an|it s|its|in|en|c est|c etait|te|was|it was|i meant|mwen vle di) )*"
+                              r"(?:(\d+(?: \d+)?) ?)?((?:us |haitian |american )?[a-z$]+(?: (?:ayisyen|ayitien|ameriken|meriken|us|haitiens?|americains?))?)")
+
+
+def currency_answer(text: str) -> tuple[float | None, str] | None:
+    """(amount or None, currency word) when the whole message only names a currency: "dola", "non, se dola", "60 US dollars"."""
+    n = " ".join(re.sub(r"[^\w$ ]+", " ", norm_word(re.sub(r"(?<=\d)[,.](?=\d{3}\b)", "", text))).split())
+    m = _CURRENCY_ANSWER.fullmatch(n)
+    if not m or currency_of(m.group(2)) is None or (m.group(1) and " " in m.group(1)):
+        return None
+    return float(m.group(1)) if m.group(1) else None, m.group(2)
+
+
 def to_htg(amount: float, currency: str, usd_rate: float) -> float:
     if currency == "HTD":
         return round(amount * 5, 2)

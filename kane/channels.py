@@ -23,10 +23,10 @@ def is_allowed(channel: str, address: str) -> bool:
     return not s.allowed or address in s.allowed
 
 
-async def send(channel: str, address: str, body: str) -> tuple[str, str | None]:
-    """Returns (status, provider_message_id)."""
+async def send(channel: str, address: str, body: str, buttons: list[list[str]] | None = None) -> tuple[str, str | None]:
+    """Returns (status, provider_message_id). Only Telegram shows buttons; an empty list removes them."""
     if channel == "telegram":
-        return await telegram.send_text(address.removeprefix(TELEGRAM_PREFIX), body)
+        return await telegram.send_text(address.removeprefix(TELEGRAM_PREFIX), body, buttons)
     if channel == "sms":
         return await sms.send_text(address, body)
     if channel == "test":

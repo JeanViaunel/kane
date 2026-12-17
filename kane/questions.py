@@ -6,11 +6,12 @@ cheaper, cannot invent numbers, and are easier for a native speaker to check bef
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
 from . import catalog as C
 from .db import fetchall, fetchone
-from .ledger import (balance, debtors, find_customer, fmt_amount, item_text, local_now, make_readback, reminder_text,
+from .ledger import (balance, conversion, debtors, event_items, find_customer, fmt_amount, item_text, local_now, make_readback, reminder_text,
                      resolve_product, tz_of, current_price)
 from .normalize import money
 from .schema import Question
@@ -101,6 +102,27 @@ def _pct(a: float, b: float) -> int | None:
     if b <= 0:
         return None
     return round(abs(a - b) / b * 100)
+
+
+async def explain(conn, seller: dict, text: str) -> tuple[str, dict] | None:
+    """'How did you get 7,860?': where a sale's amount comes from. The sale with that amount, else the last one."""
+    said = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+    rows = await fetchall(conn, """select e.*, coalesce(m.transcript, m.body) as said from sale_events e
+        join messages m on m.id = e.message_id where e.seller_id = %s and e.status = 'active'
+        order by e.created_at desc limit 30""", (seller["id"],))
+    event = next((r for r in rows if r["total_amount"] is not None and abs(float(r["total_amount"])) in said), None)
+    if event is None:
+        if not rows or said:
+            return None
+        event = rows[0]
+    items = await event_items(conn, event["id"])
+    lines = [C.t("explain_sale", readback=make_readback(event, items, seller), said=event["said"] or "")]
+    if conversion(event, seller):
+        rate = round(abs(float(event["total_amount"])) / float(event["amount_raw"]), 2)
+        lines.append(C.t("explain_rate", currency=C.word(C.CURRENCY_NAMES["HTD" if rate == 5 else "USD"]), rate=money(rate)))
+    elif event["total_source"] == "computed":
+        lines.append(C.t("explain_prices"))
+    return " ".join(lines), {"sale": str(event["id"])}
 
 
 async def answer(conn, seller: dict, q: Question) -> tuple[str, dict]:

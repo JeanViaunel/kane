@@ -94,7 +94,7 @@ async def main() -> None:
     s = get_settings()
     lines: list[str] = [f"# Kanè local end-to-end run", "",
                         f"Run on {dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M} UTC. Parser: **{s.parser_mode}**"
-                        f"{' (' + s.parser_model + ')' if s.parser_mode == 'claude' else ' (no API key in this environment)'}. "
+                        f"{' (' + {'claude': s.parser_model, 'deepseek': s.deepseek_model}.get(s.parser_mode, 'no API key in this environment') + ')'}. "
                         "WhatsApp sending: **log only** (nothing sent to Meta). Simulated day: Thursday 24 December 2026, Port-au-Prince time.", ""]
     checks: list[tuple[str, bool]] = []
 
