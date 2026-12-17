@@ -105,7 +105,8 @@ Rules:
     reminder message the seller can forward). range: today, yesterday, this_week, last_week, this_month,
     last_month, last_7_days, all_time. Use intent "unknown" for other questions about their business.
 14. Settings: summary time ("chanje lè rezime a 8è" -> action summary_time, value_text "8è"), currency,
-    export ("voye done m"), delete_all ("efase tout"), quiet / keep (reply policy), stop / start (messages),
+    export ("voye done m"), report ("RAPÒ", "rapò semèn", "rapò mwa pase", "rapò 15/12": a link to the sales
+    report page; value_text is the seller's words after "rapò"), delete_all ("efase tout"), quiet / keep (reply policy), stop / start (messages),
     training_on / training_off.
 15. "ede m" / "help" is type help. Anything that is not about the seller's sales, prices, credit or settings
     (greetings, chit-chat, news, general questions, requests for advice) is type "other". Do not answer it.

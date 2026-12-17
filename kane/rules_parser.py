@@ -147,6 +147,8 @@ class RulesParser:
             return ParseResult(type="settings", confidence=0.99, settings=Settings(action="quiet"))
         if re.fullmatch(r"(kenbe|keep)", s):
             return ParseResult(type="settings", confidence=0.99, settings=Settings(action="keep"))
+        if re.match(r"(rapo|rapport|report|rapo lavant|sales report)\b", s):
+            return ParseResult(type="settings", confidence=0.95, settings=Settings(action="report", value_text=s))
         if re.search(r"\b(voye done m|voye done mwen|send me my data|send my data|export|ekspote|telechaje done|done m yo)\b", s):
             return ParseResult(type="settings", confidence=0.95, settings=Settings(action="export"))
         if re.search(r"\b(efase tout|delete everything|delete all|delete my data|efase done m|efase tout bagay)\b", s):

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import conversation, export, outbound, sms, summary, telegram, testpage, whatsapp
+from . import conversation, export, outbound, report, sms, summary, telegram, testpage, whatsapp
 from .config import get_settings
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
@@ -131,6 +131,19 @@ async def data_page(token: str):
         if not seller:
             return _link_gone()
         page = await export.page_html(conn, seller, token)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/r/{token}/rapo", response_class=HTMLResponse)
+async def report_page(token: str, p: str | None = None, d: str | None = None):
+    sid = export.read_token(token)
+    if sid is None:
+        return _link_gone()
+    async with transaction() as conn:
+        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        if not seller:
+            return _link_gone()
+        page = await report.render(conn, seller, token, p, d)
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 

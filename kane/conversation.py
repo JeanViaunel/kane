@@ -24,6 +24,7 @@ from . import channels, clock, ledger, questions, stt, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
+from . import report
 from .normalize import UNIT_WORDS, money, norm_word, parse_clock, resolve_currency, to_htg
 from .outbound import Outbox
 from .parser import ParseContext, ParseOutcome, get_parser
@@ -775,6 +776,10 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
         await turn.say(C.t("settings_currency", currency=C.word(C.CURRENCY_NAMES[cur])))
     elif a == "export":
         await turn.say(C.t("export_link", hours=get_settings().export_link_hours, url=export_url(sid)))
+    elif a == "report":
+        p, anchor = report.period_from_text(r.settings.value_text or turn.text, turn.seller)
+        await turn.say(C.t("report_link", period=report.chat_label(p, anchor, turn.seller),
+                           url=report.report_url(sid, p, anchor), hours=get_settings().export_link_hours))
     elif a == "delete_all":
         await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
     elif a in ("quiet", "keep"):
