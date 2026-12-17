@@ -63,8 +63,7 @@ first, which an unverified account is allowed to do in small numbers.
 
 ## Step 4. Render and GitHub (Fri, Dec 18)
 
-1. **GitHub**: Render deploys from a Git repository. Either create a **private** repository named `kane`
-   and upload the contents of `/mnt/project-files/kane/app/`, or tell me to do it and name the account.
+1. **GitHub**: done. The code is in your private repository `JeanViaunel/kane` on the `main` branch.
 2. **Render**: go to **render.com**, sign up with GitHub, and add a card under **Billing**.
 
 ## Step 5. WhatsApp at Meta (Sat, Dec 19 – Sun, Dec 20)
@@ -148,5 +147,4 @@ Send me the patterns (new product names, spellings, number words) and I'll add t
 Not secrets. Just:
 
 - "Steps 1 to 6 done", and the service address (`https://….onrender.com`).
-- Whether you want me to create the GitHub repository (and under which account), or you'll upload it yourself.
 - Who will do the Kreyòl review, and when.
