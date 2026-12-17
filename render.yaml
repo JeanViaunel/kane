@@ -1,0 +1,60 @@
+# Render Blueprint for the Kanè pilot: one web service + one Postgres database.
+# Render > New > Blueprint > pick the repo. Secrets marked sync: false are typed in the dashboard.
+services:
+  - type: web
+    name: kane
+    runtime: python
+    plan: starter            # always on, so the daily-summary scheduler keeps running
+    region: virginia
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m kane.migrate && uvicorn kane.main:app --host 0.0.0.0 --port $PORT --proxy-headers
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kane-db
+          property: connectionString
+      - key: APP_SECRET
+        generateValue: true
+      - key: WHATSAPP_VERIFY_TOKEN
+        generateValue: true
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: WHATSAPP_SEND_MODE
+        value: log           # switch to live only after the test-number check in the setup guide
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_GRAPH_VERSION
+        value: v23.0
+      - key: ALLOWED_NUMBERS
+        sync: false
+      - key: PARSER_MODE
+        value: claude
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: PARSER_MODEL
+        value: claude-haiku-5-5
+      - key: PARSER_ESCALATION_MODEL
+        value: claude-sonnet-5-5
+      - key: ASSEMBLYAI_API_KEY
+        sync: false
+      - key: USD_HTG_RATE
+        value: "131"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+
+databases:
+  - name: kane-db
+    databaseName: kane
+    user: kane
+    plan: basic-256mb
+    postgresMajorVersion: "16"
+    region: virginia
+    ipAllowList: []          # only the Render service can reach it

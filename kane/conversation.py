@@ -1,0 +1,804 @@
+"""The conversation: one inbound WhatsApp message in, ledger changes and replies out (§4, §5.1, §19).
+
+Order for every message:
+  1. per-phone advisory lock (one message per seller at a time, in arrival order)
+  2. store the raw message (deduplicated on the provider id) and refresh the 24-hour window
+  3. rate limit (§16.4)
+  4. signup steps for new sellers (§4.1)
+  5. a pending yes/no or follow-up question, if one is open (one per seller; a new one replaces it)
+  6. fixed commands (STOP, START, help, export, delete) without calling the model
+  7. the parser (Claude Haiku, escalation, rules fallback), then the handler for its message type
+Replies are queued in the same transaction and sent after commit.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import time, timedelta
+from typing import Any
+
+from . import catalog as C
+from . import clock, ledger, questions, stt, whatsapp
+from .config import get_settings
+from .db import advisory_key, fetchall, fetchone, fetchval, transaction
+from .export import delete_everything, export_url
+from .normalize import UNIT_WORDS, money, norm_word, parse_clock, resolve_currency, to_htg
+from .outbound import Outbox
+from .parser import ParseContext, ParseOutcome, get_parser
+from .rules_parser import NO, SKIP, YES, RulesParser, _prep
+from .schema import Item, ParseResult, Question, Sale
+
+log = logging.getLogger("kane.conversation")
+
+HIGH = 0.85      # store and reply (§9.4)
+LOW = 0.60       # below this: raw only, ask to rephrase
+SUMMARY_MIN = time(6, 30)
+SUMMARY_MAX = time(21, 30)
+PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
+                 "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25,
+                 "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14}
+
+
+@dataclass
+class Turn:
+    conn: Any
+    seller: dict
+    msg_id: Any
+    text: str
+    box: Outbox
+    lex: dict[str, str] = field(default_factory=dict)
+    pending: dict | None = None
+
+    async def say(self, text: str) -> None:
+        await self.box.queue(self.conn, self.seller, text)
+
+
+# ---------------------------------------------------------------------------
+# Entry points
+
+async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
+    """Process one inbound message. Returns the reply texts (used by tests and the simulator)."""
+    box = Outbox()
+    s = get_settings()
+    async with transaction() as conn:
+        await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key("phone:" + inb.phone_e164),))
+        seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
+        if seller is None:
+            if s.allowed and inb.phone_e164 not in s.allowed:
+                # Strangers: no row about them is kept; they get one polite line per message.
+                box.send_unlogged(inb.phone_e164, C.t("not_enrolled"))
+                seller = None
+            else:
+                seller = await fetchone(conn, """insert into sellers (phone_e164, created_at) values (%s, %s)
+                                                 on conflict (phone_e164) do nothing returning *""",
+                                        (inb.phone_e164, clock.now()))
+                await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
+                                      values (%s, 'whatsapp', %s, %s) on conflict do nothing""",
+                                   (seller["id"], inb.phone_e164, clock.now()))
+        if seller is not None:
+            await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{seller['id']}"),))
+            msg_id = await fetchval(conn, """
+                insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, created_at)
+                values (%s, 'inbound', 'whatsapp', %s, %s, %s, %s, %s)
+                on conflict (channel, provider_message_id) do nothing returning id""",
+                                    (seller["id"], inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
+            if msg_id is None:
+                return []  # duplicate webhook delivery
+            await conn.execute("""update seller_channels set last_inbound_at = %s
+                                  where seller_id = %s and channel = 'whatsapp'""", (clock.now(), seller["id"]))
+            turn = Turn(conn, seller, msg_id, (inb.text or "").strip(), box)
+            if await _rate_limited(turn):
+                pass
+            else:
+                await _route(turn, inb)
+    await box.flush()
+    return box.texts
+
+
+async def retry_pending_parses() -> int:
+    """Scheduler job: messages stored while the model was down are parsed again (§19). Max 3 tries."""
+    async with transaction() as conn:
+        rows = await fetchall(conn, """select id, seller_id from messages where direction='inbound' and status='parse_pending'
+                                       and created_at < %s order by created_at limit 20""",
+                              (clock.now() - timedelta(minutes=1),))
+    n = 0
+    for r in rows:
+        box = Outbox()
+        async with transaction() as conn:
+            await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{r['seller_id']}"),))
+            msg = await fetchone(conn, "select * from messages where id=%s and status='parse_pending' for update", (r["id"],))
+            if not msg:
+                continue
+            seller = await fetchone(conn, "select * from sellers where id=%s", (r["seller_id"],))
+            tries = await fetchval(conn, "select count(*) from parse_runs where message_id=%s and parser='rules'", (r["id"],))
+            turn = Turn(conn, seller, r["id"], (msg["transcript"] or msg["body"] or "").strip(), box)
+            turn.lex = await ledger.load_lexicon(conn, seller["id"])
+            await conn.execute("update messages set status=null where id=%s", (r["id"],))
+            if tries >= 3:
+                await conn.execute("update messages set status='parse_failed' where id=%s", (r["id"],))
+                await conn.execute("insert into job_failures (job, key, error) values ('parse_retry', %s, 'gave up after 3 tries')",
+                                   (str(r["id"]),))
+                await turn.say(C.t("rephrase"))
+            else:
+                await _process_text(turn, retry=True)
+            n += 1
+        await box.flush()
+    return n
+
+
+# ---------------------------------------------------------------------------
+# Plumbing
+
+async def _rate_limited(turn: Turn) -> bool:
+    s = get_settings()
+    now = clock.now()
+    per_min = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='inbound'
+                                           and created_at > %s""", (turn.seller["id"], now - timedelta(minutes=1)))
+    per_day = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='inbound'
+                                           and created_at > %s""", (turn.seller["id"], now - timedelta(days=1)))
+    if per_min > s.rate_limit_per_minute or per_day > s.rate_limit_per_day:
+        await turn.conn.execute("update messages set status='rate_limited' where id=%s", (turn.msg_id,))
+        if per_min == s.rate_limit_per_minute + 1 or per_day == s.rate_limit_per_day + 1:
+            await turn.say(C.t("rate_limited"))
+        return True
+    return False
+
+
+async def get_pending(conn, seller_id) -> dict | None:
+    return await fetchone(conn, "select * from pending_prompts where seller_id=%s and expires_at > %s",
+                          (seller_id, clock.now()))
+
+
+async def set_pending(turn: Turn, kind: str, payload: dict, question: str | None = None) -> None:
+    payload = dict(payload)
+    if question:
+        payload["q"] = question
+    hours = PENDING_HOURS.get(kind, 24)
+    await turn.conn.execute("""
+        insert into pending_prompts (seller_id, kind, payload, expires_at, created_at) values (%s,%s,%s,%s,%s)
+        on conflict (seller_id) do update set kind=excluded.kind, payload=excluded.payload,
+            expires_at=excluded.expires_at, created_at=excluded.created_at""",
+                            (turn.seller["id"], kind, json.dumps(payload, default=str),
+                             clock.now() + timedelta(hours=hours), clock.now()))
+    turn.pending = {"kind": kind, "payload": payload}
+
+
+async def clear_pending(turn: Turn) -> None:
+    await turn.conn.execute("delete from pending_prompts where seller_id=%s", (turn.seller["id"],))
+    turn.pending = None
+
+
+async def ask(turn: Turn, kind: str, payload: dict, text: str) -> None:
+    await set_pending(turn, kind, payload, text)
+    await turn.say(text)
+
+
+async def _reload_seller(turn: Turn) -> None:
+    turn.seller = await fetchone(turn.conn, "select * from sellers where id=%s", (turn.seller["id"],))
+
+
+async def _log_runs(turn: Turn, outcome: ParseOutcome) -> None:
+    for r in outcome.runs:
+        await turn.conn.execute("""
+            insert into parse_runs (seller_id, message_id, parser, prompt_version, output, error, input_tokens,
+                                    output_tokens, cache_read_tokens, latency_ms, cost_usd_estimate, created_at)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                (turn.seller["id"], turn.msg_id, r.parser, r.prompt_version,
+                                 json.dumps(r.output, default=str) if r.output is not None else None, r.error,
+                                 r.input_tokens, r.output_tokens, r.cache_read_tokens, r.latency_ms, r.cost_usd,
+                                 clock.now()))
+
+
+def _short(text: str) -> str:
+    return norm_word(text).strip(" .!?")
+
+
+def _yes(text: str) -> bool:
+    return _short(text) in YES
+
+
+def _no(text: str) -> bool:
+    return _short(text) in NO
+
+
+# ---------------------------------------------------------------------------
+# Routing
+
+async def _route(turn: Turn, inb: whatsapp.Inbound) -> None:
+    turn.lex = await ledger.load_lexicon(turn.conn, turn.seller["id"])
+    turn.pending = await get_pending(turn.conn, turn.seller["id"])
+    if inb.kind == "image":
+        await turn.say(C.t("photo"))
+        return
+    if inb.kind == "other":
+        await turn.say(C.t("other_reply"))
+        return
+    if inb.kind == "audio":
+        await _voice(turn, inb)
+        return
+    if turn.seller["status"] == "pending":
+        if await _signup(turn):
+            return
+    await _process_text(turn)
+
+
+async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
+    if not stt.enabled():
+        await turn.say(C.t("voice_off"))
+        return
+    audio = await whatsapp.download_media(inb.media_id) if inb.media_id else None
+    result = await stt.transcribe(audio) if audio else None
+    if not result or not result[0]:
+        await turn.say(C.t("voice_off"))
+        return
+    transcript, conf = result
+    await turn.conn.execute("update messages set transcript=%s, stt_confidence=%s where id=%s",
+                            (transcript, conf, turn.msg_id))
+    await ask(turn, "voice_confirm", {"msg_id": str(turn.msg_id), "transcript": transcript},
+              C.t("voice_readback", transcript=transcript))
+
+
+# ---------------------------------------------------------------------------
+# Signup (§4.1). No PIN in the first version.
+
+NAME_PREFIX = re.compile(r"^(mwen rele|m rele|mrele|non m se|non mwen se|my name is|i am|i'm|je m'appelle|je suis|se)\s+", re.I)
+
+
+def _split_profile(text: str) -> tuple[str, str | None]:
+    t = text.strip()
+    parts = re.split(r"[,.\n;]|\b(?:e|epi|and|m vann|mwen vann|i sell|je vends)\b", t, maxsplit=1)
+    name = NAME_PREFIX.sub("", parts[0].strip()).strip()
+    name = " ".join(name.split()[:3]) or t[:30]
+    business = t[len(parts[0]):].strip(" ,.;\n") or None
+    return name[:40], (business[:120] if business else None)
+
+
+async def _signup(turn: Turn) -> bool:
+    """Returns True when the message was used by a signup step."""
+    p = turn.pending
+    kind = p["kind"] if p else None
+    if kind is None and not await fetchval(turn.conn, "select count(*) from pending_prompts where seller_id=%s",
+                                           (turn.seller["id"],)):
+        if turn.seller["display_name"] is None:
+            await ask(turn, "signup_profile", {}, C.t("welcome"))
+            return True
+    text = turn.text
+    if kind == "signup_profile":
+        name, business = _split_profile(text)
+        await turn.conn.execute("update sellers set display_name=%s, business_type=%s where id=%s",
+                                (name, business, turn.seller["id"]))
+        await _reload_seller(turn)
+        await ask(turn, "signup_currency", {}, C.t("ask_currency", name=name))
+        return True
+    if kind in ("signup_currency", "signup_time", "signup_consent"):
+        if await _maybe_sale_during_signup(turn, kind):
+            return True
+    if kind == "signup_currency":
+        cur = _currency_answer(text)
+        if cur is None:
+            await ask(turn, "signup_currency", {}, C.t("ask_currency", name=turn.seller["display_name"] or ""))
+            return True
+        await turn.conn.execute("update sellers set currency_default=%s, dola_means=%s where id=%s",
+                                (cur, None if cur == "HTG" else cur, turn.seller["id"]))
+        await _reload_seller(turn)
+        await ask(turn, "signup_time", {}, C.t("ask_summary_time"))
+        return True
+    if kind == "signup_time":
+        pt = parse_clock(text, prefer_evening=True)
+        tries = int((p["payload"] or {}).get("tries", 0))
+        if pt is None and tries == 0:
+            await ask(turn, "signup_time", {"tries": 1}, C.t("ask_summary_time"))
+            return True
+        chosen, note = _clamp_time(pt.as_time() if pt else time(19, 0))
+        await turn.conn.execute("update sellers set summary_time=%s where id=%s", (chosen, turn.seller["id"]))
+        await _reload_seller(turn)
+        if note or pt is None:
+            await turn.say(C.t("summary_time_bad", time=_hhmm(chosen)))
+        await ask(turn, "signup_consent", {}, C.t("ask_consent"))
+        return True
+    if kind == "signup_consent":
+        if not (_yes(text) or _no(text)):
+            await ask(turn, "signup_consent", {}, C.t("ask_consent"))
+            return True
+        await turn.conn.execute("""update sellers set training_consent=%s, status='active', activated_at=%s,
+                                   opt_in_at=%s, opt_in_message_id=%s where id=%s""",
+                                (_yes(text), clock.now(), clock.now(), turn.msg_id, turn.seller["id"]))
+        await _reload_seller(turn)
+        await clear_pending(turn)
+        await turn.say(C.t("ready", time=_hhmm(turn.seller["summary_time"])) + "\n\n" + C.t("privacy_line"))
+        return True
+    return False
+
+
+async def _maybe_sale_during_signup(turn: Turn, kind: str) -> bool:
+    """A seller who starts logging before finishing signup keeps the sale; we re-ask the step (§4.1)."""
+    if not re.search(r"\d", turn.text) or parse_clock(turn.text) and kind == "signup_time" and len(turn.text) < 12:
+        return False
+    r = RulesParser(turn.lex).parse(turn.text)
+    if r.type not in ("sale", "return") or r.confidence < HIGH:
+        return False
+    outcome = await get_parser().parse(turn.text, await _context(turn))
+    await _log_runs(turn, outcome)
+    res = outcome.result or r
+    if res.type not in ("sale", "return") or res.confidence < HIGH:
+        return False
+    rbs = []
+    for sale in res.sales:
+        rec = await ledger.record_sale(turn.conn, turn.seller, turn.msg_id, sale, res.type, res.confidence)
+        rbs.append(rec.readback)
+    q = turn.pending["payload"].get("q") or C.t("ask_consent")
+    await turn.say(C.t("signup_reask", readback="; ".join(rbs)))
+    await ask(turn, kind, turn.pending["payload"], q)
+    return True
+
+
+def _currency_answer(text: str) -> str | None:
+    n = norm_word(text)
+    if re.search(r"\b(ameriken|meriken|usd|us|vet|american)\b", n):
+        return "USD"
+    if re.search(r"\b(dola|dollar|dollars)\b", n):
+        return "HTD"
+    if re.search(r"\b(goud|gourde|gourdes|htg|g)\b", n) or n.strip() == "1":
+        return "HTG"
+    if n.strip() == "2":
+        return "HTD"
+    return None
+
+
+def _clamp_time(t: time) -> tuple[time, bool]:
+    if t < SUMMARY_MIN:
+        return SUMMARY_MIN, True
+    if t > SUMMARY_MAX:
+        return SUMMARY_MAX, True
+    return t, False
+
+
+def _hhmm(t: time) -> str:
+    return f"{t.hour}:{t.minute:02d}" if t.minute else (f"{t.hour}è" if C.LANG == 0 else f"{t.hour}:00")
+
+
+# ---------------------------------------------------------------------------
+# Parsing and dispatch
+
+async def _context(turn: Turn) -> ParseContext:
+    return ParseContext(
+        pending_kind=turn.pending["kind"] if turn.pending else None,
+        pending_question=(turn.pending["payload"] or {}).get("q") if turn.pending else None,
+        seller_aliases=await ledger.seller_aliases(turn.conn, turn.seller["id"]),
+        price_book=await ledger.price_book(turn.conn, turn.seller["id"]),
+        known=turn.lex,
+    )
+
+
+async def _process_text(turn: Turn, retry: bool = False) -> None:
+    text = turn.text
+    if not text:
+        await turn.say(C.t("other_reply"))
+        return
+    p = turn.pending
+    # Delete confirmation is matched exactly, never by the model (§4.7).
+    if p and p["kind"] == "delete_confirm":
+        if await _delete_step(turn):
+            return
+    # Number answers to "How much is it?"
+    if p and p["kind"] == "credit_amount":
+        m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*([a-z$ ]*)", _prep(text).replace(" zzsep ", " "))
+        if m:
+            await _answer_credit_amount(turn, float(m.group(1).replace(",", ".")), m.group(2).strip() or None)
+            return
+    quick = RulesParser(turn.lex).parse(text, p["kind"] if p else None)
+    result: ParseResult | None = None
+    if quick.type in ("settings", "help") and quick.confidence >= 0.95:
+        result = quick
+    elif p and quick.type == "prompt_answer" and quick.confidence >= 0.9:
+        result = quick
+    if result is None:
+        outcome = await get_parser().parse(text, await _context(turn))
+        await _log_runs(turn, outcome)
+        result = outcome.result
+        if result is None:
+            await turn.conn.execute("update messages set status='parse_pending' where id=%s", (turn.msg_id,))
+            if not retry:
+                recent = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='outbound'
+                                                      and body=%s and created_at > %s""",
+                                        (turn.seller["id"], C.t("processing_later"), clock.now() - timedelta(minutes=15)))
+                if not recent:
+                    await turn.say(C.t("processing_later"))
+            return
+    await _dispatch(turn, result)
+
+
+async def _dispatch(turn: Turn, r: ParseResult) -> None:
+    p = turn.pending
+    if r.type == "prompt_answer" and r.prompt_answer:
+        if p:
+            await _answer_pending(turn, r)
+        elif r.prompt_answer.answer == "yes":
+            await turn.say(C.t("clarify_ok"))
+        else:
+            await turn.say(C.t("other_reply"))
+        return
+    if p and p["kind"] not in ("delete_confirm",):
+        # A new message that is not an answer replaces the open question (one pending prompt per seller).
+        await clear_pending(turn)
+    if r.type in ("sale", "return", "debt"):
+        await _sales(turn, r)
+    elif r.type in ("correction", "void"):
+        await _correction(turn, r)
+    elif r.type == "price_statement":
+        saved = []
+        for ps in r.price_statement:
+            pnorm, htg = await ledger.save_price(turn.conn, turn.seller, turn.msg_id, ps.product_raw, ps.price,
+                                                 ps.currency_raw, ps.unit, ps.bundle_size)
+            unit = f" / {ps.bundle_size:g}" if ps.bundle_size else ""
+            saved.append(f"{pnorm} {ledger.fmt_amount(htg, turn.seller)}{unit}")
+        await turn.say(C.t("price_saved", items=", ".join(saved)) if saved else C.t("rephrase"))
+    elif r.type == "debt_payment" and r.debt_payment:
+        await _payment(turn, r)
+    elif r.type == "question" and r.question:
+        await _question(turn, r.question)
+    elif r.type == "settings" and r.settings:
+        await _settings(turn, r)
+    elif r.type == "help":
+        await turn.say(C.t("help"))
+    else:
+        await turn.say(C.t("other_reply"))
+
+
+# ---------------------------------------------------------------------------
+# Sales, returns, credit (§4.2, §4.8, §9.4)
+
+async def _sales(turn: Turn, r: ParseResult) -> None:
+    conf = r.confidence
+    sales = [s for s in r.sales if s.items or s.total_amount is not None]
+    if conf < LOW or not sales:
+        await turn.say(C.t("rephrase"))
+        return
+    low = conf < HIGH
+    lines: list[str] = []
+    followups: list[tuple[str, dict, str]] = []   # (kind, payload, question) - only the first is asked
+    event_ids = []
+    dola = []
+    for sale in sales:
+        kind = "return" if r.type == "return" or (sale.items and all(i.is_return for i in sale.items)) else "sale"
+        on_credit = r.type == "debt" or sale.on_credit
+        rec = await ledger.record_sale(turn.conn, turn.seller, turn.msg_id, sale, kind, conf, low_confidence=low)
+        event_ids.append(str(rec.event["id"]))
+        if rec.needs_dola_check and not turn.seller.get("dola_means"):
+            dola.append(str(rec.event["id"]))
+        if on_credit and kind == "sale":
+            await _credit(turn, sale, rec, lines, followups)
+            continue
+        if not sale.items and sale.total_amount is not None:
+            lines.append(C.t("amount_only", total=money(rec.event["total_amount"])))
+            followups.insert(0, ("amount_only", {"event_id": str(rec.event["id"])}, None))
+            continue
+        if rec.conflict:
+            lines.append(C.t("flag_conflict", readback=rec.readback, product=rec.conflict["product"], price=money(rec.conflict["price"])))
+        elif kind == "return":
+            lines.append(C.t("ack_return", readback=rec.readback))
+        elif not low and turn.seller.get("reply_policy") != "quiet":
+            lines.append(C.t("ack", readback=rec.readback))
+        for it, item in zip(sale.items, rec.items):
+            if item["product_id"] and it.product_raw and ledger.norm_name(it.product_raw) not in turn.lex and not low:
+                await ledger.learn_alias(turn.conn, turn.seller["id"], item["product_id"], it.product_raw)
+    if low:
+        readbacks = []
+        for eid in event_ids:
+            ev = await fetchone(turn.conn, "select * from sale_events where id=%s", (eid,))
+            readbacks.append(ledger.make_readback(ev, await ledger.event_items(turn.conn, eid), turn.seller))
+        followups.insert(0, ("clarify", {"event_ids": event_ids, "model": r.model_dump()},
+                             C.t("clarify_readback", readback="; ".join(readbacks))))
+    if dola:
+        followups.append(("dola_check", {"event_ids": dola}, C.t("dola_check")))
+    if lines:
+        await turn.say("\n".join(lines))
+    if followups:
+        kind, payload, q = followups[0]
+        if kind == "amount_only":
+            await set_pending(turn, kind, payload, lines[-1] if lines else None)
+        else:
+            await ask(turn, kind, payload, q)
+
+
+async def _credit(turn: Turn, sale: Sale, rec: ledger.Recorded, lines: list[str], followups: list) -> None:
+    if sale.customer_raw:
+        cust, similar = await ledger.find_or_create_customer(turn.conn, turn.seller["id"], sale.customer_raw)
+    else:
+        cust, similar = await ledger.unknown_customer(turn.conn, turn.seller["id"]), None
+    await ledger.record_credit(turn.conn, turn.seller, rec, cust, turn.msg_id)
+    lines.append(C.t("ack", readback=rec.readback))
+    if not sale.customer_raw:
+        followups.insert(0, ("credit_who", {"event_id": str(rec.event["id"])}, C.t("credit_who").split("✓ ")[-1]))
+        return
+    if rec.event["total_amount"] is None:
+        followups.insert(0, ("credit_amount", {"event_id": str(rec.event["id"])},
+                             C.t("credit_logged_nobal", customer=cust["name_raw"]).split("✓ ")[-1]))
+        return
+    bal = await ledger.balance(turn.conn, cust["id"])
+    lines.append(C.t("credit_balance", customer=cust["name_raw"], balance=ledger.fmt_amount(bal, turn.seller)))
+    if similar:
+        followups.append(("customer_match", {"new_id": str(cust["id"]), "old_id": str(similar["id"])},
+                          C.t("customer_same", new=cust["name_raw"], old=similar["name_raw"])))
+
+
+async def _answer_credit_amount(turn: Turn, amount: float, currency_raw: str | None) -> None:
+    eid = turn.pending["payload"]["event_id"]
+    cur, _ = resolve_currency(currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
+    htg = to_htg(amount, cur, get_settings().usd_htg_rate)
+    await ledger.set_credit_amount(turn.conn, turn.seller, eid, htg, turn.msg_id)
+    ev = await fetchone(turn.conn, "select customer_id from sale_events where id=%s", (eid,))
+    cust = await fetchone(turn.conn, "select * from customers where id=%s", (ev["customer_id"],))
+    await clear_pending(turn)
+    bal = await ledger.balance(turn.conn, cust["id"])
+    await turn.say(C.t("credit_logged", customer=cust["name_raw"], balance=ledger.fmt_amount(bal, turn.seller)))
+
+
+# ---------------------------------------------------------------------------
+# Pending prompt answers
+
+async def _answer_pending(turn: Turn, r: ParseResult) -> None:
+    p = turn.pending
+    kind, payload = p["kind"], p["payload"] or {}
+    a = r.prompt_answer.answer
+    val = (r.prompt_answer.value_text or "").strip()
+    if a == "value" and kind in ("credit_who", "amount_only") and len(turn.text) <= 60:
+        val = turn.text.strip(" .!?")   # keep the seller's own spelling and accents
+    conn, seller = turn.conn, turn.seller
+    if kind == "clarify":
+        await clear_pending(turn)
+        ids = payload.get("event_ids", [])
+        if a == "no":
+            for eid in ids:
+                ev = await fetchone(conn, "select * from sale_events where id=%s", (eid,))
+                if ev and ev["status"] == "active":
+                    await ledger.void_sale(conn, seller, ev, turn.msg_id)
+            await turn.say(C.t("clarify_removed"))
+            return
+        if a == "yes":
+            await conn.execute("update sale_events set flag=null where id = any(%s::uuid[]) and flag='low_confidence'", (ids,))
+            await _labeled(turn, ids, payload.get("model"), payload.get("model"), "clarify_answer")
+        await turn.say(C.t("clarify_ok"))
+        return
+    if kind == "amount_only":
+        await clear_pending(turn)
+        if a in ("value",) and val:
+            items = _items_from_text(turn, val)
+            ev = await fetchone(conn, "select * from sale_events where id=%s", (payload["event_id"],))
+            rb, _ = await ledger.edit_sale(conn, seller, ev, turn.msg_id, new_items=items)
+            await turn.say(C.t("corrected", readback=rb))
+        else:
+            await turn.say(C.t("clarify_ok"))
+        return
+    if kind == "credit_who":
+        await clear_pending(turn)
+        if a == "value" and val:
+            cust, similar = await ledger.find_or_create_customer(conn, seller["id"], val)
+            await ledger.assign_credit_customer(conn, seller["id"], payload["event_id"], cust["id"])
+            ev = await fetchone(conn, "select total_amount from sale_events where id=%s", (payload["event_id"],))
+            if ev["total_amount"] is None:
+                await ask(turn, "credit_amount", {"event_id": payload["event_id"]},
+                          C.t("credit_logged_nobal", customer=cust["name_raw"]))
+                return
+            bal = await ledger.balance(conn, cust["id"])
+            await turn.say(C.t("credit_balance", customer=cust["name_raw"], balance=ledger.fmt_amount(bal, seller)))
+            if similar:
+                await ask(turn, "customer_match", {"new_id": str(cust["id"]), "old_id": str(similar["id"])},
+                          C.t("customer_same", new=cust["name_raw"], old=similar["name_raw"]))
+        else:
+            await turn.say(C.t("clarify_ok"))
+        return
+    if kind == "customer_match":
+        await clear_pending(turn)
+        old = await fetchone(conn, "select * from customers where id=%s", (payload["old_id"],))
+        if a == "yes" and old:
+            await ledger.move_customer(conn, seller["id"], payload["new_id"], payload["old_id"])
+            bal = await ledger.balance(conn, old["id"])
+            await turn.say(C.t("customer_merged", old=old["name_raw"], balance=ledger.fmt_amount(bal, seller)))
+        else:
+            await turn.say(C.t("customer_kept"))
+        return
+    if kind == "dola_check":
+        await clear_pending(turn)
+        if a == "no":
+            await conn.execute("update sellers set dola_means='USD' where id=%s", (seller["id"],))
+            rate = get_settings().usd_htg_rate
+            for eid in payload.get("event_ids", []):
+                ev = await fetchone(conn, "select * from sale_events where id=%s", (eid,))
+                if ev and ev["amount_raw"] is not None:
+                    sign = -1 if ev["kind"] == "return" else 1
+                    before = await ledger.snapshot(conn, eid)
+                    await conn.execute("update sale_events set total_amount=%s where id=%s",
+                                       (sign * round(float(ev["amount_raw"]) * rate, 2), eid))
+                    await conn.execute("update sale_items set line_amount = round(line_amount / 5 * %s::numeric, 2) where sale_event_id=%s and line_amount is not null",
+                                       (rate, eid))
+                    await ledger._revise(conn, eid, before, turn.msg_id)
+                    await ledger._sync_credit(conn, seller, eid, turn.msg_id)
+            await turn.say(C.t("dola_usd"))
+        else:
+            await conn.execute("update sellers set dola_means='HTD' where id=%s", (seller["id"],))
+            await turn.say(C.t("dola_htd"))
+        return
+    if kind == "voice_confirm":
+        await clear_pending(turn)
+        if a == "yes":
+            turn.text = payload.get("transcript", "")
+            await _process_text(turn)
+        else:
+            await turn.say(C.t("voice_retype"))
+        return
+    if kind.startswith("signup_"):
+        return
+    await clear_pending(turn)
+    await turn.say(C.t("clarify_ok"))
+
+
+def _items_from_text(turn: Turn, text: str) -> list[Item]:
+    r = RulesParser(turn.lex).parse(text)
+    for s in r.sales:
+        if s.items:
+            return [Item(product_raw=i.product_raw, product_guess=i.product_guess, quantity=i.quantity, unit=i.unit)
+                    for i in s.items]
+    return [Item(product_raw=text[:40], quantity=1)]
+
+
+async def _labeled(turn: Turn, event_ids: list, model_output: dict | None, gold: dict | None, source: str) -> None:
+    if not model_output or not gold:
+        return
+    body = await fetchval(turn.conn, "select body from messages where id = (select message_id from sale_events where id=%s)",
+                          (event_ids[0],)) if event_ids else turn.text
+    has_customer = await fetchval(turn.conn, "select bool_or(on_credit) from sale_events where id = any(%s::uuid[])",
+                                  (event_ids,)) if event_ids else False
+    await turn.conn.execute("""
+        insert into labeled_examples (seller_id, input_text, input_kind, model_output, gold_output, label_source,
+                                      model_version, shareable)
+        values (%s,%s,'text',%s,%s,%s,%s,%s)""",
+                            (turn.seller["id"], body or "", json.dumps(model_output, default=str), json.dumps(gold, default=str),
+                             source, (model_output or {}).get("parser", "unknown"),
+                             bool(turn.seller["training_consent"]) and not has_customer))
+
+
+# ---------------------------------------------------------------------------
+# Corrections (§4.4)
+
+async def _correction(turn: Turn, r: ParseResult) -> None:
+    c = r.correction
+    action = "void" if r.type == "void" or (c and c.action == "void") else "edit"
+    target = await ledger.find_target(turn.conn, turn.seller["id"], c.target if c else "last",
+                                      c.target_hint if c else None, c.product_from if c else None)
+    if target is None:
+        await turn.say(C.t("nothing_to_fix"))
+        return
+    model_before = await fetchval(turn.conn, """select output from parse_runs where message_id=%s
+                                                order by created_at desc limit 1""", (target["message_id"],))
+    if action == "void":
+        rb = await ledger.void_sale(turn.conn, turn.seller, target, turn.msg_id)
+        await turn.say(C.t("voided", readback=rb))
+        return
+    if not c or not (c.product_to or c.new_items or c.new_total is not None):
+        await turn.say(C.t("rephrase"))
+        return
+    rb, after = await ledger.edit_sale(turn.conn, turn.seller, target, turn.msg_id, product_from=c.product_from,
+                                       product_to=c.product_to, new_items=c.new_items or None, new_total=c.new_total)
+    await _labeled(turn, [str(target["id"])], model_before, after, "seller_correction")
+    await turn.say(C.t("corrected", readback=rb))
+
+
+# ---------------------------------------------------------------------------
+# Payments (§4.8)
+
+async def _payment(turn: Turn, r: ParseResult) -> None:
+    dp = r.debt_payment
+    cust = await ledger.find_customer(turn.conn, turn.seller["id"], dp.customer_raw)
+    if cust is None:
+        await turn.say(C.t("customer_unknown", customer=dp.customer_raw.strip().title()))
+        return
+    bal = await ledger.balance(turn.conn, cust["id"])
+    name = cust["name_raw"]
+    if dp.clears_all:
+        if bal > 0:
+            await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "adjustment" if dp.is_forgiven else "payment",
+                                  -bal, turn.msg_id)
+        key = "debt_cleared" if dp.is_forgiven else "payment_done"
+        await turn.say(C.t(key, customer=name, amount=ledger.fmt_amount(bal, turn.seller)))
+        return
+    if dp.amount is None:
+        await turn.say(C.t("rephrase"))
+        return
+    cur, _ = resolve_currency(dp.currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
+    htg = to_htg(dp.amount, cur, get_settings().usd_htg_rate)
+    await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "payment", -htg, turn.msg_id)
+    new = await ledger.balance(turn.conn, cust["id"])
+    amt = ledger.fmt_amount(htg, turn.seller)
+    if abs(new) < 0.01:
+        await turn.say(C.t("payment_done", customer=name, amount=amt))
+    elif new < 0:
+        await turn.say(C.t("payment_over", customer=name, amount=amt, credit=ledger.fmt_amount(-new, turn.seller)))
+    else:
+        await turn.say(C.t("payment_logged", customer=name, amount=amt, balance=ledger.fmt_amount(new, turn.seller)))
+
+
+# ---------------------------------------------------------------------------
+# Questions (§12)
+
+async def _question(turn: Turn, q: Question) -> None:
+    text, result = await questions.answer(turn.conn, turn.seller, q)
+    await turn.conn.execute("""insert into questions (seller_id, message_id, intent, params, result, created_at)
+                               values (%s,%s,%s,%s,%s,%s)""",
+                            (turn.seller["id"], turn.msg_id, q.intent, json.dumps(q.model_dump()),
+                             json.dumps(result, default=str), clock.now()))
+    if q.intent == "reminder_draft" and "reminder" in result:
+        intro, msg = text.split("\n\n", 1)
+        await turn.say(intro)
+        await turn.say(msg)   # on its own, so the seller can forward it as is
+    else:
+        await turn.say(text)
+
+
+# ---------------------------------------------------------------------------
+# Settings, export, delete (§4.7)
+
+async def _settings(turn: Turn, r: ParseResult) -> None:
+    a = r.settings.action
+    conn, sid = turn.conn, turn.seller["id"]
+    if a == "stop":
+        await conn.execute("update sellers set messaging_opt_in=false where id=%s", (sid,))
+        await turn.say(C.t("stop_ack"))
+    elif a == "start":
+        await conn.execute("update sellers set messaging_opt_in=true, opt_in_at=%s, opt_in_message_id=%s where id=%s",
+                           (clock.now(), turn.msg_id, sid))
+        await turn.say(C.t("start_ack"))
+    elif a == "training_off":
+        await conn.execute("update sellers set training_consent=false where id=%s", (sid,))
+        await conn.execute("update labeled_examples set shareable=false where seller_id=%s", (sid,))
+        await turn.say(C.t("consent_no"))
+    elif a == "training_on":
+        await conn.execute("update sellers set training_consent=true where id=%s", (sid,))
+        await turn.say(C.t("consent_yes"))
+    elif a == "summary_time":
+        pt = parse_clock(r.settings.value_text or turn.text, prefer_evening=True)
+        if pt is None:
+            await turn.say(C.t("ask_summary_time"))
+            return
+        chosen, note = _clamp_time(pt.as_time())
+        await conn.execute("update sellers set summary_time=%s where id=%s", (chosen, sid))
+        await turn.say(C.t("summary_time_bad" if note else "settings_time", time=_hhmm(chosen)))
+    elif a == "currency":
+        cur = _currency_answer(r.settings.value_text or turn.text)
+        if cur is None:
+            await turn.say(C.t("ask_currency", name=turn.seller.get("display_name") or ""))
+            return
+        await conn.execute("update sellers set currency_default=%s, dola_means=%s where id=%s",
+                           (cur, None if cur == "HTG" else cur, sid))
+        await turn.say(C.t("settings_currency", currency=C.word(C.CURRENCY_NAMES[cur])))
+    elif a == "export":
+        await turn.say(C.t("export_link", hours=get_settings().export_link_hours, url=export_url(sid)))
+    elif a == "delete_all":
+        await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
+    elif a in ("quiet", "keep"):
+        quiet = a == "quiet" and get_settings().quiet_offer_enabled
+        await conn.execute("update sellers set reply_policy=%s where id=%s", ("quiet" if quiet else "confirm", sid))
+        await turn.say(C.t("quiet_on" if quiet else "quiet_off"))
+    else:
+        await turn.say(C.t("help"))
+
+
+async def _delete_step(turn: Turn) -> bool:
+    """Two exact confirmations: EFASE, then WI EFASE. Anything else cancels (§4.7)."""
+    stage = int((turn.pending["payload"] or {}).get("stage", 1))
+    t = _short(turn.text)
+    if stage == 1 and t in ("efase", "delete"):
+        await ask(turn, "delete_confirm", {"stage": 2}, C.t("delete_confirm_2"))
+        return True
+    if stage == 2 and t in ("wi efase", "yes delete", "oui efase"):
+        phone = turn.seller["phone_e164"]
+        await delete_everything(turn.conn, turn.seller)
+        turn.box.ids.clear()
+        turn.box.texts.clear()
+        turn.box.send_unlogged(phone, C.t("delete_done"))
+        return True
+    await clear_pending(turn)
+    await turn.say(C.t("delete_cancelled"))
+    return _no(turn.text) or t in ("non", "no", "anile")

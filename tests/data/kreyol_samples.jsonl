@@ -1,0 +1,60 @@
+{"id": 1, "text": "2 diri 1 lwil 100", "type": "sale", "gold": {"items": {"diri": 2, "lwil": 1}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 2, "text": "2 diri 60", "type": "sale", "gold": {"items": {"diri": 2}, "total": 60}, "source": "synthetic-unreviewed"}
+{"id": 3, "text": "vann 3 savon 75 goud", "type": "sale", "gold": {"items": {"savon": 3}, "total": 75}, "source": "synthetic-unreviewed"}
+{"id": 4, "text": "m vann 5 ze pou 50", "type": "sale", "gold": {"items": {"ze": 5}, "total": 50}, "source": "synthetic-unreviewed"}
+{"id": 5, "text": "1 mamit diri 250", "type": "sale", "gold": {"items": {"diri": 1}, "total": 250}, "source": "synthetic-unreviewed"}
+{"id": 6, "text": "de diri ak yon lwil san goud", "type": "sale", "gold": {"items": {"diri": 2, "lwil": 1}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 7, "text": "twa pen senkant goud", "type": "sale", "gold": {"items": {"pen": 3}, "total": 50}, "source": "synthetic-unreviewed"}
+{"id": 8, "text": "4 bouji 20", "type": "sale", "gold": {"items": {"bouji": 4}, "total": 20}, "source": "synthetic-unreviewed"}
+{"id": 9, "text": "2 duri 1 luil 100", "type": "sale", "gold": {"items": {"diri": 2, "lwil": 1}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 10, "text": "2 riz 1 huile 100", "type": "sale", "gold": {"items": {"diri": 2, "lwil": 1}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 11, "text": "sold 2 rice and 1 oil for 100", "type": "sale", "gold": {"items": {"diri": 2, "lwil": 1}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 12, "text": "10 dlo 100", "type": "sale", "gold": {"items": {"dlo": 10}, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 13, "text": "1 sak chabon 750", "type": "sale", "gold": {"items": {"chabon": 1}, "total": 750}, "source": "synthetic-unreviewed"}
+{"id": 14, "text": "2 diri 60, 1 lwil 40", "type": "sale", "gold": {"n_sales": 2, "total": 100}, "source": "synthetic-unreviewed"}
+{"id": 15, "text": "3 kola 150 goud", "type": "sale", "gold": {"items": {"kola": 3}, "total": 150}, "source": "synthetic-unreviewed"}
+{"id": 16, "text": "1 lwil 40 dola", "type": "sale", "gold": {"items": {"lwil": 1}, "total": 40, "currency": "dola"}, "source": "synthetic-unreviewed"}
+{"id": 17, "text": "500 goud", "type": "sale", "gold": {"total": 500}, "source": "synthetic-unreviewed"}
+{"id": 18, "text": "ye swa m te vann 2 diri 60", "type": "sale", "gold": {"items": {"diri": 2}, "total": 60, "time_hint": "ye"}, "source": "synthetic-unreviewed"}
+{"id": 19, "text": "maten an 6 pen 60", "type": "sale", "gold": {"items": {"pen": 6}, "total": 60}, "source": "synthetic-unreviewed"}
+{"id": 20, "text": "2 pwa 1 sik 90", "type": "sale", "gold": {"items": {"pwa": 2, "sik": 1}, "total": 90}, "source": "synthetic-unreviewed"}
+{"id": 21, "text": "5 magi 25", "type": "sale", "gold": {"items": {"magi": 5}, "total": 25}, "source": "synthetic-unreviewed"}
+{"id": 22, "text": "1 boutey kleren 125", "type": "sale", "gold": {"items": {"kleren": 1}, "total": 125}, "source": "synthetic-unreviewed"}
+{"id": 23, "text": "2 lb sik 80", "type": "sale", "gold": {"items": {"sik": 2}, "total": 80}, "source": "synthetic-unreviewed"}
+{"id": 24, "text": "espageti 2 pou 70", "type": "sale", "gold": {"items": {"espageti": 2}, "total": 70}, "source": "synthetic-unreviewed"}
+{"id": 25, "text": "3 zoranj 50", "type": "sale", "gold": {"items": {"zoranj": 3}, "total": 50, "note": "product not in seed list"}, "source": "synthetic-unreviewed"}
+{"id": 26, "text": "Jan pran 2 diri 60 a kredi", "type": "debt", "gold": {"items": {"diri": 2}, "total": 60, "on_credit": true, "customer": "Jan"}, "source": "synthetic-unreviewed"}
+{"id": 27, "text": "Mari pran 1 lwil sou kredi 40", "type": "debt", "gold": {"items": {"lwil": 1}, "total": 40, "on_credit": true, "customer": "Mari"}, "source": "synthetic-unreviewed"}
+{"id": 28, "text": "2 diri a kredi", "type": "debt", "gold": {"items": {"diri": 2}, "on_credit": true}, "source": "synthetic-unreviewed"}
+{"id": 29, "text": "Pòl dwe m 200 pou 4 sik", "type": "debt", "gold": {"items": {"sik": 4}, "total": 200, "on_credit": true, "customer": "Pòl"}, "source": "synthetic-unreviewed"}
+{"id": 30, "text": "Jan peye 50", "type": "debt_payment", "gold": {"customer": "Jan", "amount": 50}, "source": "synthetic-unreviewed"}
+{"id": 31, "text": "Mari peye tout", "type": "debt_payment", "gold": {"customer": "Mari", "clears_all": true}, "source": "synthetic-unreviewed"}
+{"id": 32, "text": "Pòl bay 100 sou sa l dwe a", "type": "debt_payment", "gold": {"customer": "Pòl", "amount": 100}, "source": "synthetic-unreviewed"}
+{"id": 33, "text": "anile dènye a", "type": "void", "gold": {}, "source": "synthetic-unreviewed"}
+{"id": 34, "text": "anile denye a", "type": "void", "gold": {}, "source": "synthetic-unreviewed"}
+{"id": 35, "text": "efase vant 10è a", "type": "void", "gold": {}, "source": "synthetic-unreviewed"}
+{"id": 36, "text": "se te lwil pa diri", "type": "correction", "gold": {"product_from": "diri", "product_to": "lwil"}, "source": "synthetic-unreviewed"}
+{"id": 37, "text": "non se 80 pa 60", "type": "correction", "gold": {"new_total": 80}, "source": "synthetic-unreviewed"}
+{"id": 38, "text": "yon kliyan remèt 1 lwil 40", "type": "return", "gold": {"items": {"lwil": 1}, "total": 40}, "source": "synthetic-unreviewed"}
+{"id": 39, "text": "diri se 35 goud", "type": "price_statement", "gold": {"product": "diri", "price": 35}, "source": "synthetic-unreviewed"}
+{"id": 40, "text": "lwil 45 goud kounye a", "type": "price_statement", "gold": {"product": "lwil", "price": 45}, "source": "synthetic-unreviewed"}
+{"id": 41, "text": "konbyen m fè jodi a?", "type": "question", "gold": {"intent": "total_revenue", "range": "today"}, "source": "synthetic-unreviewed"}
+{"id": 42, "text": "konbyen m fe jodi a", "type": "question", "gold": {"intent": "total_revenue", "range": "today"}, "source": "synthetic-unreviewed"}
+{"id": 43, "text": "konbyen m fè semèn sa a?", "type": "question", "gold": {"intent": "total_revenue", "range": "this_week"}, "source": "synthetic-unreviewed"}
+{"id": 44, "text": "kiyès ki dwe m?", "type": "question", "gold": {"intent": "who_owes"}, "source": "synthetic-unreviewed"}
+{"id": 45, "text": "kiles ki dwe m", "type": "question", "gold": {"intent": "who_owes"}, "source": "synthetic-unreviewed"}
+{"id": 46, "text": "konbyen Jan dwe m?", "type": "question", "gold": {"intent": "customer_balance", "customer": "Jan"}, "source": "synthetic-unreviewed"}
+{"id": 47, "text": "voye rapèl pou Jan", "type": "question", "gold": {"intent": "reminder_draft", "customer": "Jan"}, "source": "synthetic-unreviewed"}
+{"id": 48, "text": "sa k pi vann semèn sa a", "type": "question", "gold": {"intent": "top_products", "range": "this_week"}, "source": "synthetic-unreviewed"}
+{"id": 49, "text": "konbyen diri m vann semèn sa a?", "type": "question", "gold": {"intent": "product_summary", "product": "diri"}, "source": "synthetic-unreviewed"}
+{"id": 50, "text": "ki jou ki pi bon semèn sa a?", "type": "question", "gold": {"intent": "best_day"}, "source": "synthetic-unreviewed"}
+{"id": 51, "text": "konpare semèn sa a ak semèn pase", "type": "question", "gold": {"intent": "compare_periods"}, "source": "synthetic-unreviewed"}
+{"id": 52, "text": "konbyen vant m fè jodi a?", "type": "question", "gold": {"intent": "sales_count", "range": "today"}, "source": "synthetic-unreviewed"}
+{"id": 53, "text": "STOP", "type": "settings", "gold": {"action": "stop"}, "source": "synthetic-unreviewed"}
+{"id": 54, "text": "START", "type": "settings", "gold": {"action": "start"}, "source": "synthetic-unreviewed"}
+{"id": 55, "text": "VOYE DONE M", "type": "settings", "gold": {"action": "export"}, "source": "synthetic-unreviewed"}
+{"id": 56, "text": "EFASE TOUT", "type": "settings", "gold": {"action": "delete_all"}, "source": "synthetic-unreviewed"}
+{"id": 57, "text": "voye rezime a a 8è", "type": "settings", "gold": {"action": "summary_time"}, "source": "synthetic-unreviewed"}
+{"id": 58, "text": "bonjou", "type": "other", "gold": {}, "source": "synthetic-unreviewed"}
+{"id": 59, "text": "mèsi anpil", "type": "other", "gold": {}, "source": "synthetic-unreviewed"}
+{"id": 60, "text": "kisa w ye?", "type": "help", "gold": {}, "source": "synthetic-unreviewed"}

@@ -1,0 +1,162 @@
+"""HTTP service: the WhatsApp webhook, health checks, the data page, and a once-a-minute scheduler."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from . import conversation, export, outbound, summary, whatsapp
+from .config import get_settings
+from .db import advisory_key, close_pool, fetchone, open_pool, transaction
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("kane")
+
+SCHEDULER_LOCK = advisory_key("kane:scheduler")
+
+
+async def scheduler_tick() -> dict:
+    """One pass of every periodic job. Only one instance runs it at a time (advisory lock)."""
+    pool = await open_pool()
+    async with pool.connection() as conn:
+        got = (await (await conn.execute("select pg_try_advisory_lock(%s) as ok", (SCHEDULER_LOCK,))).fetchone())["ok"]
+        if not got:
+            return {"skipped": True}
+        try:
+            out = {"summaries": await summary.run_due(),
+                   "retried": await conversation.retry_pending_parses(),
+                   "resent": await outbound.resend_failed_queued()}
+            async with transaction() as c2:
+                await c2.execute("delete from pending_prompts where expires_at < now()")
+            return out
+        except Exception:
+            log.exception("scheduler tick failed")
+            async with transaction() as c2:
+                await c2.execute("insert into job_failures (job, error) values ('scheduler', 'tick failed: see logs')")
+            return {"error": True}
+        finally:
+            await conn.execute("select pg_advisory_unlock(%s)", (SCHEDULER_LOCK,))
+            await conn.commit()
+
+
+async def _scheduler_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await scheduler_tick()
+        except Exception:
+            log.exception("scheduler loop error")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await open_pool()
+    task = asyncio.create_task(_scheduler_loop()) if get_settings().scheduler_enabled else None
+    yield
+    if task:
+        task.cancel()
+    await close_pool()
+
+
+app = FastAPI(title="Kanè", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    async with transaction() as conn:
+        row = await fetchone(conn, "select count(*) as n from schema_migrations")
+    return {"ok": True, "migrations": row["n"]}
+
+
+@app.get("/webhooks/whatsapp")
+async def verify(request: Request):
+    q = request.query_params
+    if q.get("hub.mode") == "subscribe" and q.get("hub.verify_token") == get_settings().wa_verify_token:
+        return PlainTextResponse(q.get("hub.challenge", ""))
+    raise HTTPException(403)
+
+
+async def _process(msgs: list[whatsapp.Inbound]) -> None:
+    for m in msgs:
+        try:
+            await conversation.handle_inbound(m)
+        except Exception:
+            log.exception("failed to handle message %s", m.provider_message_id)
+
+
+@app.post("/webhooks/whatsapp")
+async def receive(request: Request, background: BackgroundTasks):
+    s = get_settings()
+    body = await request.body()
+    sig = request.headers.get("X-Hub-Signature-256")
+    if s.wa_app_secret or s.wa_send_mode == "live":
+        if not whatsapp.verify_signature(body, sig, s.wa_app_secret):
+            raise HTTPException(401, "bad signature")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(400, "bad json")
+    msgs, statuses = whatsapp.parse_payload(payload)
+    for st in statuses:
+        await outbound.update_status(st.provider_message_id, st.status)
+    if msgs:
+        background.add_task(_process, msgs)   # answer Meta at once; work happens after the 200
+    return {"ok": True}
+
+
+def _link_gone() -> HTMLResponse:
+    return HTMLResponse(export.NOT_FOUND_HTML, status_code=404, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/r/{token}", response_class=HTMLResponse)
+async def data_page(token: str):
+    sid = export.read_token(token)
+    if sid is None:
+        return _link_gone()
+    async with transaction() as conn:
+        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        if not seller:
+            return _link_gone()
+        page = await export.page_html(conn, seller, token)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/r/{token}/csv")
+async def data_csv(token: str):
+    sid = export.read_token(token)
+    if sid is None:
+        return _link_gone()
+    async with transaction() as conn:
+        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        if not seller:
+            return _link_gone()
+        text = await export.csv_text(conn, seller)
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="kane-done.csv"', "Cache-Control": "no-store"})
+
+
+PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kanè: konfidansyalite / privacy</title><style>body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;line-height:1.5}</style></head><body>
+<h1>Kanè</h1>
+<h2>Konfidansyalite</h2>
+<p>Kanè se yon kaye lavant sou WhatsApp pou ti machann. Nou kenbe mesaj ou voye ba nou, vant ak lis kredi ou, pou nou ka montre w total ou yo. Nou pa janm vann done w, e nou pa janm ekri kliyan w yo.</p>
+<p>Ou ka mande yon kopi tout done w nenpòt lè (ekri VOYE DONE M) oswa efase tout (ekri EFASE TOUT). Si w pa vle resevwa mesaj nou ankò, ekri STOP.</p>
+<p>Pou analize mesaj yo, nou itilize sèvis Anthropic (Claude) ak, pou nòt vokal, AssemblyAI. Done yo estoke sou Render.</p>
+<h2>Privacy</h2>
+<p>Kanè is a WhatsApp sales notebook for small traders. We keep the messages you send, your sales and your credit list so we can show you your totals. We never sell your data and never contact your customers.</p>
+<p>You can get a copy of all your data at any time (write VOYE DONE M) or delete everything (write EFASE TOUT). To stop our messages, write STOP.</p>
+<p>Messages are read by Anthropic's Claude and, for voice notes, AssemblyAI. Data is stored on Render.</p>
+</body></html>"""
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy():
+    return HTMLResponse(PRIVACY)

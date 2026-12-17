@@ -1,0 +1,527 @@
+"""The ledger: products, sales, returns, corrections, prices, customers and debts.
+
+Every number a seller sees is computed here from rows in Postgres, never by the model (§3, §12).
+All functions take an open connection so the caller decides the transaction boundary.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from . import catalog as C
+from . import clock
+from .config import get_settings
+from .db import fetchall, fetchone, fetchval
+from .normalize import UNIT_WORDS, money, norm_name, norm_word, resolve_currency, to_htg
+from .schema import Item, Sale
+
+PRODUCT_TRGM_MIN = 0.6      # §9.2 product resolution
+CUSTOMER_TRGM_MIN = 0.45    # "Is Jann the same as Jan?" (§4.8)
+CONFLICT_PCT = 0.15         # price conflict flag (§10)
+CONFLICT_MIN_HTG = 10
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+
+def tz_of(seller: dict) -> ZoneInfo:
+    return ZoneInfo(seller.get("timezone") or "America/Port-au-Prince")
+
+
+def local_now(seller: dict) -> datetime:
+    return clock.now().astimezone(tz_of(seller))
+
+
+def local_day_bounds(seller: dict, day) -> tuple[datetime, datetime]:
+    tz = tz_of(seller)
+    start = datetime.combine(day, time(0, 0), tzinfo=tz)
+    return start, start + timedelta(days=1)
+
+
+def fmt_amount(htg: float | None, seller: dict) -> str:
+    """'1,200 goud', plus the seller's own unit when they count in dola (§9.6)."""
+    if htg is None:
+        return "?"
+    base = f"{money(htg)} {C.word(C.CURRENCY_NAMES['HTG'])}"
+    cur = seller.get("currency_default") or "HTG"
+    if cur == "HTD":
+        return f"{base} ({money(round(htg / 5, 2))} dola)"
+    if cur == "USD":
+        rate = get_settings().usd_htg_rate
+        return f"{base} (US${money(round(htg / rate, 2))})"
+    return base
+
+
+def _f(v: Any) -> float | None:
+    return None if v is None else float(v)
+
+
+def occurred_at_from_hint(hint: str | None, seller: dict) -> datetime:
+    now_local = local_now(seller)
+    h = norm_word(hint or "")
+    if not h:
+        return clock.now()
+    if h in ("ye", "aye", "yesterday", "hier"):
+        return (now_local - timedelta(days=1)).astimezone(ZoneInfo("UTC"))
+    if "maten" in h or "morning" in h:
+        target = now_local.replace(hour=9, minute=0, second=0, microsecond=0)
+        return min(target, now_local).astimezone(ZoneInfo("UTC"))
+    if "apremidi" in h or "afternoon" in h:
+        target = now_local.replace(hour=15, minute=0, second=0, microsecond=0)
+        return min(target, now_local).astimezone(ZoneInfo("UTC"))
+    return clock.now()
+
+
+# ---------------------------------------------------------------------------
+# Products (§9.2)
+
+async def load_lexicon(conn, seller_id) -> dict[str, str]:
+    rows = await fetchall(conn, """
+        select a.alias_norm, p.canonical from product_aliases a join products p on p.id = a.product_id
+        where a.seller_id is null or a.seller_id = %s
+        order by a.seller_id nulls first""", (seller_id,))
+    return {r["alias_norm"]: r["canonical"] for r in rows}
+
+
+async def seller_aliases(conn, seller_id) -> list[tuple[str, str]]:
+    rows = await fetchall(conn, """
+        select a.alias_raw, p.canonical from product_aliases a join products p on p.id = a.product_id
+        where a.seller_id = %s order by a.created_at desc limit 40""", (seller_id,))
+    return [(r["alias_raw"], r["canonical"]) for r in rows]
+
+
+async def resolve_product(conn, seller_id, raw: str, guess: str | None = None) -> tuple[Any, str]:
+    """exact alias -> trigram >= 0.6 -> unresolved. Returns (product_id or None, product_norm)."""
+    candidates = [norm_name(raw)]
+    if guess:
+        candidates.append(norm_name(guess))
+    for c in candidates:
+        if not c:
+            continue
+        row = await fetchone(conn, """
+            select p.id, p.canonical from product_aliases a join products p on p.id = a.product_id
+            where a.alias_norm = %s and (a.seller_id is null or a.seller_id = %s)
+            order by a.seller_id nulls last limit 1""", (c, seller_id))
+        if row:
+            return row["id"], row["canonical"]
+    c = candidates[0]
+    if c:
+        row = await fetchone(conn, """
+            select p.id, p.canonical, similarity(a.alias_norm, %s) as sim
+            from product_aliases a join products p on p.id = a.product_id
+            where (a.seller_id is null or a.seller_id = %s)
+            order by sim desc limit 1""", (c, seller_id))
+        if row and row["sim"] >= PRODUCT_TRGM_MIN:
+            return row["id"], row["canonical"]
+    return None, c or norm_name(guess or raw) or "?"
+
+
+async def learn_alias(conn, seller_id, product_id, raw: str) -> None:
+    """A seller's confirmed spelling becomes their own alias (§9.2, §14)."""
+    n = norm_name(raw)
+    if not n or product_id is None:
+        return
+    await conn.execute("""
+        insert into product_aliases (product_id, seller_id, alias_norm, alias_raw, source)
+        values (%s, %s, %s, %s, 'confirmed')
+        on conflict do nothing""", (product_id, seller_id, n, raw))
+
+
+# ---------------------------------------------------------------------------
+# Prices (seller-stated only in the first version, §23.1)
+
+async def current_price(conn, seller_id, product_norm: str) -> dict | None:
+    return await fetchone(conn, """
+        select price, unit, bundle_size from price_points
+        where seller_id = %s and product_norm = %s and valid_to is null and status in ('seller_stated','confirmed')
+        order by valid_from desc limit 1""", (seller_id, product_norm))
+
+
+async def price_book(conn, seller_id) -> list[tuple[str, float]]:
+    rows = await fetchall(conn, """
+        select product_norm, price from price_points
+        where seller_id = %s and valid_to is null and status in ('seller_stated','confirmed')
+        order by product_norm""", (seller_id,))
+    return [(r["product_norm"], float(r["price"])) for r in rows]
+
+
+async def save_price(conn, seller: dict, msg_id, product_raw: str, price: float, currency_raw: str | None,
+                     unit: str | None, bundle_size: float | None) -> tuple[str, float]:
+    cur, _ = resolve_currency(currency_raw, seller["currency_default"], seller.get("dola_means"))
+    htg = to_htg(price, cur, get_settings().usd_htg_rate)
+    pid, pnorm = await resolve_product(conn, seller["id"], product_raw)
+    now = clock.now()
+    await conn.execute("""update price_points set valid_to = %s
+                          where seller_id = %s and product_norm = %s and valid_to is null""",
+                       (now, seller["id"], pnorm))
+    await conn.execute("""
+        insert into price_points (seller_id, product_id, product_norm, unit, bundle_size, price, status, confidence,
+                                  valid_from, message_id, evidence)
+        values (%s, %s, %s, %s, %s, %s, 'seller_stated', 1.0, %s, %s, %s)""",
+                       (seller["id"], pid, pnorm, UNIT_WORDS.get(norm_word(unit or ""), unit), bundle_size, htg, now,
+                        msg_id, json.dumps({"currency_raw": currency_raw, "amount_raw": price})))
+    return pnorm, htg
+
+
+# ---------------------------------------------------------------------------
+# Sales
+
+@dataclass
+class Recorded:
+    event: dict
+    items: list[dict]
+    readback: str
+    conflict: dict | None = None            # {"product":..., "price":...} when flagged and to be told
+    needs_dola_check: bool = False
+    unpriced: bool = False
+    customer: dict | None = None
+    similar_customer: dict | None = None
+    debt_entry_id: Any = None
+    extra: dict = field(default_factory=dict)
+
+
+def item_text(it: dict) -> str:
+    q = float(it["quantity"])
+    qty = money(q) if q != 1.5 else "1½"
+    unit = f" {it['unit']}" if it.get("unit") and it["unit"] != "unit" else ""
+    return f"{qty}{unit} {it['product_norm']}"
+
+
+def make_readback(event: dict, items: list[dict], seller: dict) -> str:
+    parts = ", ".join(item_text(i) for i in items) if items else ""
+    total = _f(event.get("total_amount"))
+    if total is not None:
+        amt = fmt_amount(abs(total), seller)
+        return f"{parts} = {amt}" if parts else amt
+    return f"{parts} (pa gen pri)" if C.LANG == 0 else f"{parts} (no price)"
+
+
+async def _expected_total(conn, seller_id, items: list[dict]) -> tuple[float | None, list[tuple[str, float]]]:
+    """Sum of quantity x seller-stated price, or None if any item has no price."""
+    total = 0.0
+    used = []
+    for it in items:
+        p = await current_price(conn, seller_id, it["product_norm"])
+        if p is None:
+            return None, []
+        price = float(p["price"])
+        bundle = _f(p["bundle_size"])
+        q = float(it["quantity"])
+        total += (q / bundle) * price if bundle else q * price
+        used.append((it["product_norm"], price))
+    return round(total, 2), used
+
+
+async def record_sale(conn, seller: dict, msg_id, sale: Sale, kind: str, confidence: float,
+                      low_confidence: bool = False) -> Recorded:
+    """Store one sale (or return) with its items. Totals: stated > sum of line amounts > price book > unpriced."""
+    s = get_settings()
+    cur, needs_dola = resolve_currency(sale.currency_raw, seller["currency_default"], seller.get("dola_means"))
+    sign = -1 if kind == "return" else 1
+    items: list[dict] = []
+    for it in sale.items:
+        pid, pnorm = await resolve_product(conn, seller["id"], it.product_raw, it.product_guess)
+        unit = UNIT_WORDS.get(norm_word(it.unit or ""), it.unit) if it.unit else None
+        line = to_htg(it.line_amount, cur, s.usd_htg_rate) if it.line_amount else None
+        items.append({"product_id": pid, "product_raw": it.product_raw, "product_norm": pnorm,
+                      "quantity": it.quantity, "unit": unit, "line_amount": line,
+                      "is_return": kind == "return" or it.is_return, "bundle_size": it.bundle_size})
+    amount_raw = sale.total_amount
+    total = None
+    source = None
+    if sale.total_amount is not None:
+        total, source = to_htg(sale.total_amount, cur, s.usd_htg_rate), "stated"
+    elif items and all(i["line_amount"] for i in items):
+        total, source = round(sum(i["line_amount"] for i in items), 2), "line_items"
+        amount_raw = sum(it.line_amount for it in sale.items if it.line_amount)
+    elif items:
+        exp, _ = await _expected_total(conn, seller["id"], items)
+        if exp is not None:
+            total, source = exp, "computed"
+    # Price conflict (§10): a stated total far from the seller's own stated prices.
+    flag = "low_confidence" if low_confidence else None
+    conflict = None
+    if source in ("stated", "line_items") and items and kind == "sale":
+        exp, used = await _expected_total(conn, seller["id"], items)
+        if exp and abs(total - exp) > CONFLICT_PCT * exp and abs(total - exp) > CONFLICT_MIN_HTG:
+            flag = flag or "price_conflict"
+            if flag == "price_conflict":
+                prod = used[0][0]
+                lnow = local_now(seller)
+                start, end = local_day_bounds(seller, lnow.date())
+                already = await fetchval(conn, """
+                    select count(*) from sale_events e join sale_items i on i.sale_event_id = e.id
+                    where e.seller_id = %s and e.flag = 'price_conflict' and e.flag_notified
+                      and i.product_norm = %s and e.created_at >= %s and e.created_at < %s""",
+                                         (seller["id"], prod, start, end))
+                if not already:
+                    conflict = {"product": prod, "price": used[0][1]}
+    occurred = occurred_at_from_hint(sale.time_hint, seller)
+    ev = await fetchone(conn, """
+        insert into sale_events (seller_id, message_id, kind, occurred_at, total_amount, total_source, amount_raw,
+                                 currency_raw, flag, flag_notified, on_credit, parse_confidence, created_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                        (seller["id"], msg_id, kind, occurred, None if total is None else sign * total, source,
+                         amount_raw, sale.currency_raw, flag, conflict is not None, sale.on_credit, confidence,
+                         clock.now()))
+    for i in items:
+        await conn.execute("""
+            insert into sale_items (sale_event_id, product_id, product_raw, product_norm, quantity, unit, line_amount,
+                                    is_return, bundle_size)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                           (ev["id"], i["product_id"], i["product_raw"], i["product_norm"], i["quantity"], i["unit"],
+                            i["line_amount"], i["is_return"], i["bundle_size"]))
+    return Recorded(event=ev, items=items, readback=make_readback(ev, items, seller), conflict=conflict,
+                    needs_dola_check=needs_dola and sale.currency_raw is not None,
+                    unpriced=total is None)
+
+
+async def event_items(conn, event_id) -> list[dict]:
+    return await fetchall(conn, "select * from sale_items where sale_event_id = %s order by id", (event_id,))
+
+
+async def snapshot(conn, event_id) -> dict:
+    ev = await fetchone(conn, "select * from sale_events where id = %s", (event_id,))
+    items = await event_items(conn, event_id)
+    return json.loads(json.dumps({"event": ev, "items": items}, default=str))
+
+
+async def find_target(conn, seller_id, target: str = "last", hint: str | None = None,
+                      product: str | None = None) -> dict | None:
+    """Which sale a correction or void points at (§4.4). Default: the seller's last active sale."""
+    rows = await fetchall(conn, """
+        select * from sale_events where seller_id = %s and status = 'active'
+        order by created_at desc limit 20""", (seller_id,))
+    if not rows:
+        return None
+    want = norm_name(product or hint or "") if (target == "by_description" or product) else ""
+    if want:
+        for r in rows:
+            items = await event_items(conn, r["id"])
+            if any(want in (i["product_norm"], norm_name(i["product_raw"])) for i in items):
+                return r
+        # the canonical name may differ from what the seller wrote
+        pid, pnorm = await resolve_product(conn, seller_id, want)
+        for r in rows:
+            items = await event_items(conn, r["id"])
+            if any(i["product_norm"] == pnorm for i in items):
+                return r
+    return rows[0]
+
+
+async def _revise(conn, event_id, before: dict, cause_msg) -> dict:
+    after = await snapshot(conn, event_id)
+    rev = await fetchval(conn, "update sale_events set revision = revision + 1 where id = %s returning revision",
+                         (event_id,))
+    await conn.execute("""insert into sale_event_revisions (sale_event_id, revision, cause_message_id, before_json, after_json)
+                          values (%s,%s,%s,%s,%s)""", (event_id, rev, cause_msg, json.dumps(before), json.dumps(after)))
+    return after
+
+
+async def void_sale(conn, seller: dict, event: dict, cause_msg) -> str:
+    before = await snapshot(conn, event["id"])
+    await conn.execute("update sale_events set status = 'voided' where id = %s", (event["id"],))
+    await _sync_credit(conn, seller, event["id"], cause_msg)
+    await _revise(conn, event["id"], before, cause_msg)
+    items = await event_items(conn, event["id"])
+    return make_readback(event, items, seller)
+
+
+async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from: str | None = None,
+                    product_to: str | None = None, new_items: list[Item] | None = None,
+                    new_total: float | None = None, currency_raw: str | None = None) -> tuple[str, dict]:
+    """Apply a correction and keep the old version in sale_event_revisions."""
+    before = await snapshot(conn, event["id"])
+    s = get_settings()
+    if product_to:
+        items = await event_items(conn, event["id"])
+        target = None
+        if product_from:
+            want = norm_name(product_from)
+            _, want_norm = await resolve_product(conn, seller["id"], product_from)
+            target = next((i for i in items if i["product_norm"] in (want, want_norm)
+                           or norm_name(i["product_raw"]) == want), None)
+        if target is None and len(items) == 1:
+            target = items[0]
+        if target is not None:
+            pid, pnorm = await resolve_product(conn, seller["id"], product_to)
+            await conn.execute("update sale_items set product_id=%s, product_norm=%s, product_raw=%s where id=%s",
+                               (pid, pnorm, product_to, target["id"]))
+    if new_items:
+        await conn.execute("delete from sale_items where sale_event_id = %s", (event["id"],))
+        cur, _ = resolve_currency(currency_raw or event.get("currency_raw"), seller["currency_default"],
+                                  seller.get("dola_means"))
+        for it in new_items:
+            pid, pnorm = await resolve_product(conn, seller["id"], it.product_raw, it.product_guess)
+            line = to_htg(it.line_amount, cur, s.usd_htg_rate) if it.line_amount else None
+            await conn.execute("""
+                insert into sale_items (sale_event_id, product_id, product_raw, product_norm, quantity, unit, line_amount,
+                                        is_return, bundle_size) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                               (event["id"], pid, it.product_raw, pnorm, it.quantity, it.unit, line,
+                                event["kind"] == "return", it.bundle_size))
+    if new_total is not None:
+        cur, _ = resolve_currency(currency_raw or event.get("currency_raw"), seller["currency_default"],
+                                  seller.get("dola_means"))
+        htg = to_htg(new_total, cur, s.usd_htg_rate)
+        sign = -1 if event["kind"] == "return" else 1
+        await conn.execute("""update sale_events set total_amount=%s, total_source='stated', amount_raw=%s,
+                              flag = case when flag = 'price_conflict' then null else flag end where id=%s""",
+                           (sign * htg, new_total, event["id"]))
+    elif new_items and all(i.line_amount for i in new_items):
+        total = sum(i.line_amount for i in new_items)
+        await conn.execute("update sale_events set total_amount=%s, total_source='line_items' where id=%s",
+                           (total, event["id"]))
+    await conn.execute("update sale_events set flag = null where id = %s and flag = 'low_confidence'", (event["id"],))
+    await _sync_credit(conn, seller, event["id"], cause_msg)
+    after = await _revise(conn, event["id"], before, cause_msg)
+    ev = await fetchone(conn, "select * from sale_events where id = %s", (event["id"],))
+    return make_readback(ev, await event_items(conn, event["id"]), seller), after
+
+
+# ---------------------------------------------------------------------------
+# Customers and debts (§4.8). debt_entries is append-only: changes are adjustments.
+
+async def find_or_create_customer(conn, seller_id, raw: str) -> tuple[dict, dict | None]:
+    """Returns (customer, similar_existing). similar_existing is set when a new name is close to an old one."""
+    n = norm_name(raw)
+    row = await fetchone(conn, "select * from customers where seller_id = %s and name_norm = %s", (seller_id, n))
+    if row:
+        return row, None
+    similar = await fetchone(conn, """
+        select *, similarity(name_norm, %s) as sim from customers
+        where seller_id = %s and name_norm <> %s
+        order by sim desc limit 1""", (n, seller_id, norm_name(C.CREDIT_UNKNOWN_NAME[0])))
+    raw_clean = " ".join(w.capitalize() if w.islower() else w for w in raw.strip().split())
+    row = await fetchone(conn, """insert into customers (seller_id, name_raw, name_norm, created_at)
+                                  values (%s,%s,%s,%s) returning *""", (seller_id, raw_clean, n, clock.now()))
+    if similar and (similar["sim"] >= CUSTOMER_TRGM_MIN or _close(similar["name_norm"], n)):
+        similar.pop("sim", None)
+        return row, similar
+    return row, None
+
+
+def _close(a: str, b: str) -> bool:
+    """One edit apart (Jan / Jann, Mari / Marie) for short names trigrams miss."""
+    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 3:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    s, l = (a, b) if len(a) < len(b) else (b, a)
+    return any(l[:i] + l[i + 1:] == s for i in range(len(l)))
+
+
+async def unknown_customer(conn, seller_id) -> dict:
+    name = C.CREDIT_UNKNOWN_NAME[0]
+    n = norm_name(name)
+    row = await fetchone(conn, "select * from customers where seller_id=%s and name_norm=%s", (seller_id, n))
+    if row:
+        return row
+    return await fetchone(conn, "insert into customers (seller_id, name_raw, name_norm) values (%s,%s,%s) returning *",
+                          (seller_id, name, n))
+
+
+async def find_customer(conn, seller_id, raw: str) -> dict | None:
+    n = norm_name(raw)
+    row = await fetchone(conn, "select * from customers where seller_id=%s and name_norm=%s", (seller_id, n))
+    if row:
+        return row
+    row = await fetchone(conn, """select *, similarity(name_norm, %s) as sim from customers where seller_id=%s
+                                  order by sim desc limit 1""", (n, seller_id))
+    if row and (row["sim"] >= 0.5 or _close(row["name_norm"], n)):
+        row.pop("sim", None)
+        return row
+    return None
+
+
+async def balance(conn, customer_id) -> float:
+    v = await fetchval(conn, "select coalesce(sum(amount), 0) from debt_entries where customer_id = %s", (customer_id,))
+    return float(v or 0)
+
+
+async def add_debt(conn, seller_id, customer_id, kind: str, amount: float | None, msg_id, sale_event_id=None) -> Any:
+    return await fetchval(conn, """
+        insert into debt_entries (seller_id, customer_id, kind, amount, sale_event_id, message_id, occurred_at, created_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                          (seller_id, customer_id, kind, amount, sale_event_id, msg_id, clock.now(), clock.now()))
+
+
+async def _sync_credit(conn, seller: dict, event_id, cause_msg) -> None:
+    """After an edit or void of a credit sale, add an adjustment so the customer's balance matches the sale."""
+    ev = await fetchone(conn, "select * from sale_events where id = %s", (event_id,))
+    if not ev or not ev["on_credit"] or ev["customer_id"] is None:
+        return
+    current = float(await fetchval(conn, "select coalesce(sum(amount),0) from debt_entries where sale_event_id=%s",
+                                   (event_id,)) or 0)
+    target = 0.0 if ev["status"] == "voided" else float(ev["total_amount"] or 0)
+    delta = round(target - current, 2)
+    if abs(delta) >= 0.01:
+        await add_debt(conn, seller["id"], ev["customer_id"], "adjustment", delta, cause_msg, event_id)
+
+
+async def record_credit(conn, seller: dict, rec: Recorded, customer: dict, msg_id) -> None:
+    await conn.execute("update sale_events set on_credit = true, customer_id = %s where id = %s",
+                       (customer["id"], rec.event["id"]))
+    amt = _f(rec.event["total_amount"])
+    rec.debt_entry_id = await add_debt(conn, seller["id"], customer["id"], "credit_sale", amt, msg_id, rec.event["id"])
+    rec.customer = customer
+
+
+async def set_credit_amount(conn, seller: dict, event_id, amount_htg: float, cause_msg) -> None:
+    before = await snapshot(conn, event_id)
+    await conn.execute("update sale_events set total_amount=%s, total_source='stated' where id=%s", (amount_htg, event_id))
+    await conn.execute("update debt_entries set amount=%s where sale_event_id=%s and kind='credit_sale' and amount is null",
+                       (amount_htg, event_id))
+    await _revise(conn, event_id, before, cause_msg)
+
+
+async def move_customer(conn, seller_id, from_id, to_id) -> None:
+    """Merge two customer rows (the seller said they are the same person)."""
+    await conn.execute("update debt_entries set customer_id=%s where customer_id=%s and seller_id=%s", (to_id, from_id, seller_id))
+    await conn.execute("update sale_events set customer_id=%s where customer_id=%s and seller_id=%s", (to_id, from_id, seller_id))
+    await conn.execute("delete from customers where id=%s and seller_id=%s", (from_id, seller_id))
+
+
+async def assign_credit_customer(conn, seller_id, event_id, customer_id) -> None:
+    """A credit sale stored under the unknown customer gets its real name."""
+    await conn.execute("update sale_events set customer_id=%s where id=%s and seller_id=%s", (customer_id, event_id, seller_id))
+    await conn.execute("update debt_entries set customer_id=%s where sale_event_id=%s and seller_id=%s",
+                       (customer_id, event_id, seller_id))
+    unk = norm_name(C.CREDIT_UNKNOWN_NAME[0])
+    await conn.execute("""delete from customers c where seller_id=%s and name_norm=%s
+                          and not exists (select 1 from debt_entries d where d.customer_id = c.id)""", (seller_id, unk))
+
+
+async def debtors(conn, seller_id) -> list[dict]:
+    rows = await fetchall(conn, """
+        select c.id, c.name_raw, sum(d.amount) as balance, max(d.occurred_at) as last_at
+        from customers c join debt_entries d on d.customer_id = c.id
+        where c.seller_id = %s group by c.id, c.name_raw
+        having coalesce(sum(d.amount), 0) > 0.009
+        order by balance desc""", (seller_id,))
+    for r in rows:
+        r["balance"] = float(r["balance"])
+    return rows
+
+
+async def credit_items(conn, customer_id, limit: int = 3) -> list[str]:
+    rows = await fetchall(conn, """
+        select i.quantity, i.unit, i.product_norm, i.product_raw from debt_entries d
+        join sale_events e on e.id = d.sale_event_id and e.status = 'active'
+        join sale_items i on i.sale_event_id = e.id
+        where d.customer_id = %s and d.kind = 'credit_sale'
+        order by e.occurred_at desc limit %s""", (customer_id, limit))
+    return [item_text(r) for r in rows]
+
+
+async def reminder_text(conn, seller: dict, customer: dict) -> str | None:
+    """A message the seller can forward. Kanè never contacts customers (§4.8)."""
+    bal = await balance(conn, customer["id"])
+    if bal <= 0:
+        return None
+    items = await credit_items(conn, customer["id"])
+    items_txt = f" ({', '.join(items)})" if items else ""
+    return C.t("reminder_text", customer=customer["name_raw"], seller=seller.get("display_name") or "",
+               balance=fmt_amount(bal, seller), items=items_txt)

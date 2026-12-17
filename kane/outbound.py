@@ -1,0 +1,94 @@
+"""Everything Kanè sends goes through here (§5.3 cost guard, §6 quiet hours, §4.1 STOP).
+
+Replies are queued inside the handling transaction (so a rollback drops them) and sent after
+commit. Each one is a row in the immutable messages log with a cost estimate.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta
+
+from . import clock
+from .config import get_settings
+from .db import fetchall, fetchone, fetchval, transaction
+from . import whatsapp
+
+QUIET_START = time(21, 30)
+QUIET_END = time(6, 30)
+
+
+class Outbox:
+    """Collects message ids queued during one transaction; flush() sends them after commit."""
+
+    def __init__(self) -> None:
+        self.ids: list = []
+        self.texts: list[str] = []
+        self.direct: list[tuple[str, str]] = []   # (phone, text) sent without a log row: after DELETE EVERYTHING
+
+    async def queue(self, conn, seller: dict, text: str, kind: str = "text") -> None:
+        mid = await fetchval(conn, """
+            insert into messages (seller_id, direction, channel, kind, body, status, created_at)
+            values (%s, 'outbound', 'whatsapp', %s, %s, 'queued', %s) returning id""",
+                             (seller["id"], kind, text, clock.now()))
+        self.ids.append(mid)
+        self.texts.append(text)
+
+    def send_unlogged(self, phone: str, text: str) -> None:
+        self.direct.append((phone, text))
+        self.texts.append(text)
+
+    async def flush(self) -> None:
+        for mid in self.ids:
+            await send_queued(mid)
+        for phone, text in self.direct:
+            await whatsapp.send_text(phone, text)
+
+
+def in_quiet_hours(local: datetime) -> bool:
+    t = local.time()
+    return t >= QUIET_START or t < QUIET_END
+
+
+async def window_open(conn, seller_id) -> bool:
+    """WhatsApp 24-hour customer service window (§5.3)."""
+    last = await fetchval(conn, """select max(last_inbound_at) from seller_channels
+                                   where seller_id = %s and channel = 'whatsapp'""", (seller_id,))
+    return last is not None and clock.now() - last < timedelta(hours=24)
+
+
+async def _cost_estimate(conn) -> float:
+    """Service replies: 1,000 free per number per month, then the utility rate (§5.3, §21)."""
+    s = get_settings()
+    now = clock.now()
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    n = await fetchval(conn, """select count(*) from messages where direction='outbound' and channel='whatsapp'
+                                and status in ('sent','delivered','read','logged') and created_at >= %s""", (month_start,))
+    return s.wa_reply_cost_usd if (n or 0) >= s.wa_free_replies_per_month else 0.0
+
+
+async def send_queued(message_id) -> None:
+    async with transaction() as conn:
+        row = await fetchone(conn, """select m.id, m.body, m.status, s.phone_e164 from messages m
+                                      join sellers s on s.id = m.seller_id where m.id = %s for update""", (message_id,))
+        if not row or row["status"] != "queued":
+            return
+        cost = await _cost_estimate(conn)
+    status, provider_id = await whatsapp.send_text(row["phone_e164"], row["body"])
+    async with transaction() as conn:
+        await conn.execute("""update messages set status=%s, provider_message_id=coalesce(%s, provider_message_id),
+                              cost_usd_estimate=%s where id=%s""", (status, provider_id, cost, message_id))
+
+
+async def update_status(provider_message_id: str, status: str) -> None:
+    async with transaction() as conn:
+        await conn.execute("""update messages set status=%s where provider_message_id=%s and direction='outbound'
+                              and status <> 'read'""", (status, provider_message_id))
+
+
+async def resend_failed_queued() -> int:
+    """Messages left 'queued' (the process stopped between commit and send) are sent by the scheduler."""
+    async with transaction() as conn:
+        rows = await fetchall(conn, """select id from messages where direction='outbound' and status='queued'
+                                       and created_at < %s limit 50""", (clock.now() - timedelta(minutes=2),))
+    for r in rows:
+        await send_queued(r["id"])
+    return len(rows)

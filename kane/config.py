@@ -1,0 +1,80 @@
+"""Settings, read once from environment variables. See .env.example for every variable."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name)
+    if v is None or v == "":
+        return default
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _float(name: str, default: float) -> float:
+    v = os.environ.get(name)
+    return float(v) if v else default
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", "postgresql://kane@localhost:5432/kane"))
+    public_base_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/"))
+    app_secret: str = field(default_factory=lambda: os.environ.get("APP_SECRET", "dev-only-secret-change-me"))
+
+    # WhatsApp Cloud API (Meta)
+    wa_verify_token: str = field(default_factory=lambda: os.environ.get("WHATSAPP_VERIFY_TOKEN", "dev-verify-token"))
+    wa_app_secret: str = field(default_factory=lambda: os.environ.get("WHATSAPP_APP_SECRET", ""))
+    wa_access_token: str = field(default_factory=lambda: os.environ.get("WHATSAPP_ACCESS_TOKEN", ""))
+    wa_phone_number_id: str = field(default_factory=lambda: os.environ.get("WHATSAPP_PHONE_NUMBER_ID", ""))
+    wa_graph_version: str = field(default_factory=lambda: os.environ.get("WHATSAPP_GRAPH_VERSION", "v23.0"))
+    # log = store and print outbound messages, never call Meta (default, safe for dev and tests)
+    # live = send through the Cloud API
+    wa_send_mode: str = field(default_factory=lambda: os.environ.get("WHATSAPP_SEND_MODE", "log"))
+    # Comma-separated E.164 numbers allowed to use the service. Empty = everyone.
+    # For the pilot, list the 20 sellers so a stranger who finds the number gets a polite "not yet".
+    allowed_numbers: str = field(default_factory=lambda: os.environ.get("ALLOWED_NUMBERS", ""))
+
+    # Parser (§9, §15.1)
+    parser_mode: str = field(default_factory=lambda: os.environ.get("PARSER_MODE", "claude"))  # claude | rules
+    parser_model: str = field(default_factory=lambda: os.environ.get("PARSER_MODEL", "claude-haiku-5-5"))
+    parser_escalation_model: str = field(default_factory=lambda: os.environ.get("PARSER_ESCALATION_MODEL", "claude-sonnet-5-5"))
+    parser_effort: str = field(default_factory=lambda: os.environ.get("PARSER_EFFORT", "low"))
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""))
+
+    # Voice notes (§4.3). Empty key = voice notes get a polite "please type it" reply.
+    assemblyai_api_key: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_API_KEY", ""))
+    assemblyai_speech_model: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_SPEECH_MODEL", ""))
+
+    # Money
+    usd_htg_rate: float = field(default_factory=lambda: _float("USD_HTG_RATE", 131.0))
+    wa_reply_cost_usd: float = field(default_factory=lambda: _float("WHATSAPP_REPLY_COST_USD", 0.0113))
+    wa_free_replies_per_month: int = field(default_factory=lambda: int(os.environ.get("WHATSAPP_FREE_REPLIES_PER_MONTH", "1000")))
+
+    # Behaviour
+    scheduler_enabled: bool = field(default_factory=lambda: _bool("SCHEDULER_ENABLED", True))
+    quiet_offer_enabled: bool = field(default_factory=lambda: _bool("QUIET_OFFER_ENABLED", False))  # §23.1: everyone stays in confirm
+    rate_limit_per_minute: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_MINUTE", "30")))
+    rate_limit_per_day: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_DAY", "500")))
+    export_link_hours: int = field(default_factory=lambda: int(os.environ.get("EXPORT_LINK_HOURS", "24")))
+
+    @property
+    def allowed(self) -> set[str]:
+        return {n.strip() for n in self.allowed_numbers.split(",") if n.strip()}
+
+
+_settings: Settings | None = None
+
+
+def get_settings() -> Settings:
+    global _settings
+    if _settings is None:
+        _settings = Settings()
+    return _settings
+
+
+def reset_settings() -> None:
+    """Tests change environment variables and call this."""
+    global _settings
+    _settings = None
