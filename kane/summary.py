@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 
 from . import catalog as C
-from . import clock
+from . import clock, market, stock, suppliers
+from . import sol as solmod
 from .db import fetchall, fetchone, transaction, advisory_key
-from .ledger import debtors, fmt_amount, local_now
+from .ledger import debtors, fmt_amount, local_day_bounds, local_now
 from .outbound import Outbox, in_quiet_hours, window_open
 from .questions import top_products, totals
 from .normalize import money
@@ -25,8 +27,25 @@ async def build(conn, seller: dict) -> dict:
     y = await totals(conn, seller, "yesterday")
     top = await top_products(conn, seller, "today", 3)
     debts = await debtors(conn, seller["id"])
+    today = local_now(seller).date()
+    start, end = local_day_bounds(seller, today)
+    prof = await stock.profit(conn, seller, start, end)
+    owe = await suppliers.owed(conn, seller["id"])
+    closed = await market.closed_between(conn, seller["id"], today - timedelta(days=1), today + timedelta(days=1))
+    sol = None
+    s = await solmod.active(conn, seller["id"])
+    if s:
+        st = await solmod.status(conn, seller, s)
+        tomorrow = today + timedelta(days=1)
+        if tomorrow in st["rounds"]:
+            k = st["rounds"].index(tomorrow) + 1
+            sol = {"turn": k == st["my_turn"] and st["received"] <= 0, "share": st["share"], "payout": st["payout"]}
     return {"today": t, "yesterday": y, "top": [{"product": r["product_norm"], "qty": float(r["qty"])} for r in top],
-            "debtors": len(debts), "debt_total": sum(d["balance"] for d in debts)}
+            "debtors": len(debts), "debt_total": sum(d["balance"] for d in debts),
+            "profit": {k: prof[k] for k in ("profit", "margin", "covered_n", "revenue")} if prof["covered_n"] else None,
+            "owe_total": sum(o["balance"] for o in owe),
+            "closed_today": today in closed, "closed_yesterday": (today - timedelta(days=1)) in closed,
+            "sol_tomorrow": sol}
 
 
 def render(seller: dict, p: dict) -> str:
@@ -36,8 +55,16 @@ def render(seller: dict, p: dict) -> str:
         lines.append(C.t("summary_split", cash=fmt_amount(t["cash"], seller), credit=fmt_amount(t["credit"], seller)))
     if p["top"]:
         lines.append(C.t("summary_top", top=", ".join(f"{x['product']} ({money(x['qty'])})" for x in p["top"])))
+    pr = p.get("profit")
+    if pr:
+        if pr["profit"] >= 0:
+            lines.append(C.t("summary_profit", profit=fmt_amount(pr["profit"], seller), margin=pr["margin"] or 0))
+        else:
+            lines.append(C.t("summary_loss", loss=fmt_amount(-pr["profit"], seller)))
     y = p["yesterday"]["total"]
-    if y > 0 and t["total"] > 0:
+    if p.get("closed_today"):
+        lines.append(C.t("summary_closed"))
+    elif y > 0 and t["total"] > 0 and not p.get("closed_yesterday"):
         pct = round(abs(t["total"] - y) / y * 100)
         if pct >= 1:
             lines.append(C.t("summary_trend_up" if t["total"] > y else "summary_trend_down", pct=pct))
@@ -47,6 +74,14 @@ def render(seller: dict, p: dict) -> str:
         lines.append(C.t("summary_unpriced", n=t["unpriced"]))
     if p["debtors"]:
         lines.append(C.t("summary_debts", n=p["debtors"], total=fmt_amount(p["debt_total"], seller)))
+    if p.get("owe_total"):
+        lines.append(C.t("summary_owe", total=fmt_amount(p["owe_total"], seller)))
+    sol = p.get("sol_tomorrow")
+    if sol:
+        if sol["turn"]:
+            lines.append(C.t("summary_sol_turn_tomorrow", payout=fmt_amount(sol["payout"], seller)))
+        else:
+            lines.append(C.t("summary_sol_tomorrow", share=fmt_amount(sol["share"], seller)))
     return "\n".join(lines)
 
 

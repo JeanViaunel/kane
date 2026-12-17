@@ -11,13 +11,18 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 MESSAGE_TYPES = ["sale", "return", "correction", "void", "prompt_answer", "price_statement",
-                 "debt", "debt_payment", "question", "settings", "help", "other"]
+                 "debt", "debt_payment", "question", "settings", "help", "other",
+                 "purchase", "supplier", "sol", "market"]
 INTENTS = ["total_revenue", "sales_count", "top_products", "product_summary", "compare_periods", "best_day",
            "price_lookup", "list_flags", "recent_sales", "who_owes", "customer_balance", "credit_total",
-           "reminder_draft", "unknown"]
+           "reminder_draft", "profit", "who_i_owe", "supplier_balance", "cost_lookup", "unknown"]
 RANGES = ["today", "yesterday", "this_week", "last_week", "this_month", "last_month", "last_7_days", "all_time"]
 SETTINGS_ACTIONS = ["summary_time", "currency", "export", "delete_all", "quiet", "keep", "stop", "start",
-                    "training_on", "training_off", "report"]
+                    "training_on", "training_off", "report", "loan_page", "loan_page_off", "void_purchase"]
+SUPPLIER_ACTIONS = ["debt", "payment", "clear"]
+SOL_ACTIONS = ["setup", "pay", "receive", "status", "stop"]
+FREQUENCIES = ["day", "week", "month"]
+MARKET_ACTIONS = ["closed", "open"]
 
 
 def _nullable(schema: dict) -> dict:
@@ -50,6 +55,16 @@ SALE_SCHEMA = _obj({
     "customer_raw": {**S_STR_N, "description": "Customer name for a credit sale, as written, else null."},
 })
 
+PURCHASE_SCHEMA = _obj({
+    "items": {"type": "array", "items": ITEM_SCHEMA, "description": "What the seller bought to resell (stock)."},
+    "total_amount": {**S_NUM_N, "description": "What the seller paid or owes for this purchase, as said, or null."},
+    "currency_raw": S_STR_N,
+    "supplier_raw": {**S_STR_N, "description": "Who sold it to the seller ('nan men Madan Jak' -> 'Madan Jak'), else null."},
+    "on_credit": {"type": "boolean", "description": "True when the seller did not pay all of it yet."},
+    "paid_now": {**S_NUM_N, "description": "Part paid now when the rest is on credit ('m bay 4000'), else null."},
+    "time_hint": S_STR_N,
+})
+
 PARSE_SCHEMA = _obj({
     "type": {"type": "string", "enum": MESSAGE_TYPES},
     "confidence": {"type": "number", "description": "0 to 1. Lower it when unsure."},
@@ -80,6 +95,34 @@ PARSE_SCHEMA = _obj({
         "currency_raw": S_STR_N,
         "clears_all": {"type": "boolean", "description": "True for 'X peye tout' or 'X pa dwe m anyen ankò'."},
         "is_forgiven": {"type": "boolean", "description": "True when the seller cancels the debt without payment."},
+        "of_total": {**S_NUM_N, "description": "For 'Jan bay 100 sou 300': 300, the debt the seller says it was. Else null."},
+    })),
+    "purchase": _nullable(PURCHASE_SCHEMA),
+    "supplier": _nullable(_obj({
+        "action": {"type": "string", "enum": SUPPLIER_ACTIONS,
+                   "description": "debt: the seller owes a supplier ('m dwe Madan Jak 3000'); payment: the seller paid "
+                                  "a supplier ('m peye Madan Jak 2000'); clear: paid all ('m fin peye Madan Jak')."},
+        "supplier_raw": {"type": "string"},
+        "amount": S_NUM_N,
+        "currency_raw": S_STR_N,
+        "of_total": {**S_NUM_N, "description": "For 'm bay Madan Jak 2000 sou 5000': 5000. Else null."},
+    })),
+    "sol": _nullable(_obj({
+        "action": {"type": "string", "enum": SOL_ACTIONS,
+                   "description": "The seller's sòl (rotating savings group): setup (joined one), pay (paid a share), "
+                                  "receive (got the pot), status (asks where it stands), stop (it ended)."},
+        "amount": S_NUM_N,
+        "currency_raw": S_STR_N,
+        "frequency": {"anyOf": [{"type": "string", "enum": FREQUENCIES}, {"type": "null"}]},
+        "hands": {"type": ["integer", "null"], "description": "Number of members ('10 moun', '10 men')."},
+        "my_turn": {"type": ["integer", "null"], "description": "The seller's place in the order ('m se nimewo 4')."},
+        "start_hint": {**S_STR_N, "description": "When round 1 is or was ('jodi a', 'lendi', '14/12'), else null."},
+    })),
+    "market": _nullable(_obj({
+        "action": {"type": "string", "enum": MARKET_ACTIONS,
+                   "description": "closed: the market did not take place ('mache pa t fèt jodi a'); open: undo that."},
+        "day_hint": {**S_STR_N, "description": "Which day ('jodi a', 'yè', 'lendi', '15/12'), else null for today."},
+        "reason": {**S_STR_N, "description": "Why, as written ('lapli', 'manifestasyon'), else null."},
     })),
     "question": _nullable(_obj({
         "intent": {"type": "string", "enum": INTENTS},
@@ -171,6 +214,48 @@ class DebtPayment(BaseModel):
     currency_raw: str | None = None
     clears_all: bool = False
     is_forgiven: bool = False
+    of_total: float | None = None
+
+
+class Purchase(BaseModel):
+    items: list[Item] = Field(default_factory=list)
+    total_amount: float | None = None
+    currency_raw: str | None = None
+    supplier_raw: str | None = None
+    on_credit: bool = False
+    paid_now: float | None = None
+    time_hint: str | None = None
+
+    @field_validator("total_amount", "paid_now")
+    @classmethod
+    def _pos(cls, v: float | None) -> float | None:
+        if v is not None and v < 0:
+            return None
+        return v
+
+
+class SupplierAct(BaseModel):
+    action: Literal["debt", "payment", "clear"]
+    supplier_raw: str
+    amount: float | None = None
+    currency_raw: str | None = None
+    of_total: float | None = None
+
+
+class SolAct(BaseModel):
+    action: Literal["setup", "pay", "receive", "status", "stop"]
+    amount: float | None = None
+    currency_raw: str | None = None
+    frequency: Literal["day", "week", "month"] | None = None
+    hands: int | None = None
+    my_turn: int | None = None
+    start_hint: str | None = None
+
+
+class MarketAct(BaseModel):
+    action: Literal["closed", "open"] = "closed"
+    day_hint: str | None = None
+    reason: str | None = None
 
 
 class Question(BaseModel):
@@ -198,6 +283,10 @@ class ParseResult(BaseModel):
     debt_payment: DebtPayment | None = None
     question: Question | None = None
     settings: Settings | None = None
+    purchase: Purchase | None = None
+    supplier: SupplierAct | None = None
+    sol: SolAct | None = None
+    market: MarketAct | None = None
     clarification_needed: str | None = None
     parser: str = "unknown"  # set by the parser that produced it (not part of the model output)
 

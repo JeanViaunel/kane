@@ -20,7 +20,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import access, channels, clock, ledger, questions, stt, whatsapp
+from . import access, channels, clock, ledger, questions, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
@@ -39,7 +39,8 @@ SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
                  "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25,
-                 "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14}
+                 "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
+                 **tools_flow.PENDING_KINDS}
 
 
 @dataclass
@@ -421,6 +422,9 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
         if m:
             await _answer_credit_amount(turn, float(m.group(1).replace(",", ".")), m.group(2).strip() or None)
             return
+    # Answers to the seller tools' follow-up questions (conversion, supplier, sòl setup, loan page).
+    if p and p["kind"] in tools_flow.PENDING_KINDS and await tools_flow.handle_pending(turn):
+        return
     quick = RulesParser(turn.lex).parse(text, p["kind"] if p else None)
     result: ParseResult | None = None
     if quick.type in ("settings", "help") and quick.confidence >= 0.95:
@@ -486,12 +490,20 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
         await turn.say(C.t("price_saved", items=", ".join(saved)) if saved else C.t("rephrase"))
     elif r.type == "debt_payment" and r.debt_payment:
         await _payment(turn, r)
+    elif r.type == "purchase":
+        await tools_flow.handle_purchase(turn, r)
+    elif r.type == "supplier" and r.supplier:
+        await tools_flow.handle_supplier(turn, r)
+    elif r.type == "sol" and r.sol:
+        await tools_flow.handle_sol(turn, r)
+    elif r.type == "market" and r.market:
+        await tools_flow.handle_market(turn, r)
     elif r.type == "question" and r.question:
         await _question(turn, r.question)
     elif r.type == "settings" and r.settings:
         await _settings(turn, r)
     elif r.type == "help":
-        await turn.say(C.t("help"))
+        await turn.say(C.t("help") + "\n" + C.t("help_tools"))
     else:
         await turn.say(C.t("other_reply"))
 
@@ -680,6 +692,13 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
         return
     if kind.startswith("signup_"):
         return
+    if kind == "loan_consent":
+        await clear_pending(turn)
+        if a == "yes":
+            await tools_flow._make_loan_page(turn)
+        else:
+            await turn.say(C.t("loan_declined"))
+        return
     await clear_pending(turn)
     await turn.say(C.t("clarify_ok"))
 
@@ -758,6 +777,11 @@ async def _payment(turn: Turn, r: ParseResult) -> None:
         return
     cur, _ = resolve_currency(dp.currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
     htg = to_htg(dp.amount, cur, get_settings().usd_htg_rate)
+    if dp.of_total:
+        # "Jak peye 500 sou 2000": a part payment of a 2000 debt. Record the debt first if the notebook has less.
+        total = to_htg(dp.of_total, cur, get_settings().usd_htg_rate)
+        if bal < total:
+            await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "adjustment", total - max(bal, 0), turn.msg_id)
     await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "payment", -htg, turn.msg_id)
     new = await ledger.balance(turn.conn, cust["id"])
     amt = ledger.fmt_amount(htg, turn.seller)
@@ -773,7 +797,10 @@ async def _payment(turn: Turn, r: ParseResult) -> None:
 # Questions (§12)
 
 async def _question(turn: Turn, q: Question) -> None:
-    text, result = await questions.answer(turn.conn, turn.seller, q)
+    if q.intent in tools_flow.INTENTS:
+        text, result = await tools_flow.answer(turn.conn, turn.seller, q)
+    else:
+        text, result = await questions.answer(turn.conn, turn.seller, q)
     await turn.conn.execute("""insert into questions (seller_id, message_id, intent, params, result, created_at)
                                values (%s,%s,%s,%s,%s,%s)""",
                             (turn.seller["id"], turn.msg_id, q.intent, json.dumps(q.model_dump()),
@@ -830,6 +857,12 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
                            url=report.report_url(sid, p, anchor), hours=get_settings().export_link_hours))
     elif a == "delete_all":
         await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
+    elif a == "loan_page":
+        await tools_flow.ask_loan_page(turn)
+    elif a == "loan_page_off":
+        await tools_flow.loan_page_off(turn)
+    elif a == "void_purchase":
+        await tools_flow.void_last_purchase(turn)
     elif a in ("quiet", "keep"):
         quiet = a == "quiet" and get_settings().quiet_offer_enabled
         await conn.execute("update sellers set reply_policy=%s where id=%s", ("quiet" if quiet else "confirm", sid))
