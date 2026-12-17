@@ -140,5 +140,5 @@ NOT_FOUND_HTML = """<!doctype html><html lang="ht"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Kanè</title></head>
 <body style="font-family:system-ui,sans-serif;margin:16px;color:#222">
 <h1>Lyen sa a pa mache ankò</h1>
-<p>Li ka fin pase dat li, oswa done yo te efase. Ekri <b>VOYE DONE M</b> bay Kanè sou WhatsApp pou w jwenn yon nouvo lyen.</p>
+<p>Li ka fin pase dat li, oswa done yo te efase. Ekri <b>VOYE DONE M</b> bay Kanè pou w jwenn yon nouvo lyen.</p>
 </body></html>"""

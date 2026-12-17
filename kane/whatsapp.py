@@ -46,6 +46,7 @@ class Inbound:
     media_id: str | None = None
     profile_name: str | None = None
     timestamp: int | None = None
+    channel: str = "whatsapp"   # whatsapp | sms | telegram | test (see channels.py)
 
 
 @dataclass

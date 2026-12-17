@@ -1,4 +1,4 @@
-"""The conversation: one inbound WhatsApp message in, ledger changes and replies out (§4, §5.1, §19).
+"""The conversation: one inbound message in (WhatsApp, SMS, Telegram or the test page), ledger changes and replies out (§4, §5.1, §19).
 
 Order for every message:
   1. per-phone advisory lock (one message per seller at a time, in arrival order)
@@ -20,7 +20,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import clock, ledger, questions, stt, whatsapp
+from . import channels, clock, ledger, questions, stt, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
@@ -60,13 +60,12 @@ class Turn:
 
 async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
     """Process one inbound message. Returns the reply texts (used by tests and the simulator)."""
-    box = Outbox()
-    s = get_settings()
+    box = Outbox(inb.channel)
     async with transaction() as conn:
         await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key("phone:" + inb.phone_e164),))
         seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
         if seller is None:
-            if s.allowed and inb.phone_e164 not in s.allowed:
+            if not channels.is_allowed(inb.channel, inb.phone_e164):
                 # Strangers: no row about them is kept; they get one polite line per message.
                 box.send_unlogged(inb.phone_e164, C.t("not_enrolled"))
                 seller = None
@@ -74,20 +73,20 @@ async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
                 seller = await fetchone(conn, """insert into sellers (phone_e164, created_at) values (%s, %s)
                                                  on conflict (phone_e164) do nothing returning *""",
                                         (inb.phone_e164, clock.now()))
-                await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
-                                      values (%s, 'whatsapp', %s, %s) on conflict do nothing""",
-                                   (seller["id"], inb.phone_e164, clock.now()))
         if seller is not None:
+            await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
+                                  values (%s, %s, %s, %s) on conflict do nothing""",
+                               (seller["id"], inb.channel, inb.phone_e164, clock.now()))
             await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{seller['id']}"),))
             msg_id = await fetchval(conn, """
                 insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, created_at)
-                values (%s, 'inbound', 'whatsapp', %s, %s, %s, %s, %s)
+                values (%s, 'inbound', %s, %s, %s, %s, %s, %s)
                 on conflict (channel, provider_message_id) do nothing returning id""",
-                                    (seller["id"], inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
+                                    (seller["id"], inb.channel, inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
             if msg_id is None:
                 return []  # duplicate webhook delivery
             await conn.execute("""update seller_channels set last_inbound_at = %s
-                                  where seller_id = %s and channel = 'whatsapp'""", (clock.now(), seller["id"]))
+                                  where seller_id = %s and channel = %s""", (clock.now(), seller["id"], inb.channel))
             turn = Turn(conn, seller, msg_id, (inb.text or "").strip(), box)
             if await _rate_limited(turn):
                 pass
@@ -111,6 +110,7 @@ async def retry_pending_parses() -> int:
             msg = await fetchone(conn, "select * from messages where id=%s and status='parse_pending' for update", (r["id"],))
             if not msg:
                 continue
+            box.channel = msg["channel"]
             seller = await fetchone(conn, "select * from sellers where id=%s", (r["seller_id"],))
             tries = await fetchval(conn, "select count(*) from parse_runs where message_id=%s and parser='rules'", (r["id"],))
             turn = Turn(conn, seller, r["id"], (msg["transcript"] or msg["body"] or "").strip(), box)
@@ -228,7 +228,7 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
     if not stt.enabled():
         await turn.say(C.t("voice_off"))
         return
-    audio = await whatsapp.download_media(inb.media_id) if inb.media_id else None
+    audio = await channels.download_media(inb.channel, inb.media_id) if inb.media_id else None
     result = await stt.transcribe(audio) if audio else None
     if not result or not result[0]:
         await turn.say(C.t("voice_off"))
@@ -262,7 +262,7 @@ async def _signup(turn: Turn) -> bool:
     if kind is None and not await fetchval(turn.conn, "select count(*) from pending_prompts where seller_id=%s",
                                            (turn.seller["id"],)):
         if turn.seller["display_name"] is None:
-            await ask(turn, "signup_profile", {}, C.t("welcome"))
+            await ask(turn, "signup_profile", {}, C.t("welcome" if turn.box.channel == "whatsapp" else "welcome_other"))
             return True
     text = turn.text
     if kind == "signup_profile":

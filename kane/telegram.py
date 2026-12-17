@@ -1,0 +1,117 @@
+"""Telegram bot, by long polling: Kanè asks Telegram for new messages, so no public address is needed.
+
+On when TELEGRAM_BOT_TOKEN is set. Only one running copy may poll a bot at a time.
+The token is part of every request URL, so URLs and exception texts are never logged here
+(main.py also silences httpx's own request log).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import httpx
+
+from .config import get_settings
+from .whatsapp import Inbound
+
+log = logging.getLogger("kane.telegram")
+API = "https://api.telegram.org"
+POLL_SECONDS = 50
+
+
+def enabled() -> bool:
+    return bool(get_settings().telegram_bot_token)
+
+
+def _url(method: str) -> str:
+    return f"{API}/bot{get_settings().telegram_bot_token}/{method}"
+
+
+def parse_update(update: dict) -> Inbound | None:
+    """One Telegram update to one inbound message. Groups and other bots are ignored."""
+    m = update.get("message") or {}
+    chat = m.get("chat") or {}
+    sender = m.get("from") or {}
+    if chat.get("type") != "private" or sender.get("is_bot"):
+        return None
+    base = dict(provider_message_id=f"{chat['id']}:{m['message_id']}", phone_e164=f"tg:{chat['id']}",
+                profile_name=sender.get("first_name"), timestamp=m.get("date"), channel="telegram")
+    if "text" in m:
+        text = m["text"]
+        if text.split(maxsplit=1)[:1] == ["/start"]:
+            text = "Bonjou"         # Telegram's Start button
+        return Inbound(kind="text", text=text, **base)
+    voice = m.get("voice") or m.get("audio")
+    if voice:
+        return Inbound(kind="audio", media_id=voice.get("file_id"), **base)
+    if any(k in m for k in ("photo", "document", "video", "sticker")):
+        return Inbound(kind="image", text=m.get("caption"), **base)
+    return Inbound(kind="other", **base)
+
+
+async def send_text(chat_id: str, body: str) -> tuple[str, str | None]:
+    if not enabled():
+        return "logged", None
+    data = {"chat_id": int(chat_id), "text": body[:4096], "link_preview_options": {"is_disabled": True}}
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.post(_url("sendMessage"), json=data)
+        if r.status_code >= 400:
+            log.error("Telegram send failed: %s", r.status_code)
+            return "failed", None
+        return "sent", f"{chat_id}:{r.json()['result']['message_id']}"
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        log.error("Telegram send error: %s", type(e).__name__)
+        return "failed", None
+
+
+async def download_media(file_id: str) -> bytes | None:
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.get(_url("getFile"), params={"file_id": file_id})
+            r.raise_for_status()
+            path = r.json()["result"]["file_path"]
+            f = await client.get(f"{API}/file/bot{get_settings().telegram_bot_token}/{path}")
+            f.raise_for_status()
+            return f.content
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        log.error("Telegram download error: %s", type(e).__name__)
+        return None
+
+
+async def _handle(update: dict) -> None:
+    from . import channels, conversation   # here, not at the top: both import this module
+    inb = parse_update(update)
+    if inb is None:
+        return
+    if (inb.text or "").strip() == "/id":
+        chat_id = inb.phone_e164.removeprefix(channels.TELEGRAM_PREFIX)
+        await send_text(chat_id, chat_id)  # so a new seller can tell staff which id to allow
+        return
+    await conversation.handle_inbound(inb)
+
+
+async def poll_loop() -> None:
+    offset = None
+    log.info("Telegram polling started")
+    async with httpx.AsyncClient(timeout=POLL_SECONDS + 15) as client:
+        while True:
+            try:
+                body = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}
+                if offset is not None:
+                    body["offset"] = offset       # also tells Telegram the earlier ones are done
+                r = await client.post(_url("getUpdates"), json=body)
+                if r.status_code >= 400:
+                    # 401: wrong token. 409: another copy is polling, or a webhook is set on this bot.
+                    log.error("Telegram polling refused: %s", r.status_code)
+                    await asyncio.sleep(30)
+                    continue
+                for u in r.json().get("result", []):
+                    try:
+                        await _handle(u)
+                    except Exception:
+                        log.exception("failed to handle Telegram update %s", u.get("update_id"))
+                    offset = u["update_id"] + 1
+            except (httpx.HTTPError, ValueError) as e:
+                log.warning("Telegram polling error: %s", type(e).__name__)
+                await asyncio.sleep(5)

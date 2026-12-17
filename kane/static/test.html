@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Kanè test chat</title>
+<link rel="stylesheet" href="/test/web.css">
+<script type="module" src="https://cdn.jsdelivr.net/npm/@ui-sdk/web@0.1.0-beta.25/browser/web.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; background: var(--ui-background); color: var(--ui-foreground); font-family: var(--ui-font-sans); }
+  main { height: 100%; max-width: 640px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 14px; color: var(--ui-muted-foreground); }
+  #log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 85%; padding: 8px 12px; border-radius: var(--ui-radius); white-space: pre-wrap; overflow-wrap: anywhere;
+         align-self: flex-start; background: var(--ui-muted); }
+  .mine { align-self: flex-end; background: var(--ui-primary); color: var(--ui-primary-foreground); }
+  .error { color: var(--ui-destructive); }
+  .msg a { color: inherit; }
+  #examples { display: flex; flex-wrap: wrap; gap: 8px; }
+  form { display: flex; gap: 8px; }
+  form ui-input { flex: 1; min-width: 0; }
+  form input { width: 100%; font-size: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Kanè test chat</h1>
+    <p>Same code as WhatsApp, with one test seller shared by everyone who opens this page.</p>
+  </header>
+  <div id="log" role="log" aria-label="Conversation" tabindex="0"></div>
+  <div id="examples" aria-label="Example messages"></div>
+  <form id="form">
+    <ui-input><input id="text" aria-label="Message" placeholder="2 diri 1 lwil 100" autocomplete="off" maxlength="2000"></ui-input>
+    <ui-button><button type="submit" data-variant="solid">Send</button></ui-button>
+  </form>
+</main>
+<script>
+  const logEl = document.getElementById("log"), input = document.getElementById("text");
+  const EXAMPLES = ["Bonjou", "2 diri 1 lwil 100", "Jan pran 2 diri 60 a kredi", "kiyès ki dwe m?", "konbyen m fè jodi a?", "VOYE DONE M", "EFASE TOUT"];
+  let busy = false;
+
+  function show(text, cls) {
+    const el = document.createElement("div");
+    el.className = "msg " + cls;
+    for (const part of text.split(/(https?:\/\/\S+)/)) {
+      if (/^https?:\/\//.test(part)) {
+        const a = document.createElement("a");
+        a.href = part; a.target = "_blank"; a.rel = "noopener"; a.textContent = part;
+        el.append(a);
+      } else el.append(part);
+    }
+    logEl.append(el);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  async function send(text) {
+    if (busy || !text.trim()) return false;
+    busy = true;
+    show(text, "mine");
+    try {
+      const r = await fetch("/test/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      if (!r.ok) throw new Error("Kanè answered with error " + r.status);
+      for (const reply of (await r.json()).replies) show(reply, "");
+    } catch (e) {
+      show("Not processed: " + e.message, "error");
+    } finally { busy = false; }
+    return true;
+  }
+
+  document.getElementById("form").addEventListener("submit", e => {
+    e.preventDefault();
+    if (busy) return;
+    const text = input.value;
+    input.value = "";
+    send(text);
+    input.focus();
+  });
+
+  for (const text of EXAMPLES) {
+    const wrap = document.createElement("ui-button"), b = document.createElement("button");
+    b.type = "button"; b.textContent = text;
+    b.addEventListener("click", () => send(text));
+    wrap.append(b);
+    document.getElementById("examples").append(wrap);
+  }
+
+  fetch("/test/messages").then(r => r.json()).then(rows => rows.forEach(m => show(m.text, m.mine ? "mine" : "")));
+</script>
+</body>
+</html>

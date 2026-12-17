@@ -68,6 +68,18 @@ uvicorn kane.main:app --reload
 
 Without an `ANTHROPIC_API_KEY`, set `PARSER_MODE=rules` to use the built-in parser.
 
+## Channels
+
+WhatsApp is the main channel. Three more run the same conversation code (`kane/channels.py`):
+
+| Channel | Turn it on | Notes |
+|---|---|---|
+| Test page, `/test` | `TEST_PAGE_ENABLED=true` | Home network only, no login. One shared test seller. |
+| Telegram | `TELEGRAM_BOT_TOKEN`, `ALLOWED_TELEGRAM_IDS` | Polls, so it needs no public address. Run one copy per bot. Send `/id` to see your id. |
+| SMS (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Polls, so it needs no public address. Shares the notebook with WhatsApp when the phone number is the same. |
+
+Replies go to the channel the message came from; the daily summary goes to the one the seller used last.
+
 ## Test it
 
 ```bash

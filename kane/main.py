@@ -8,11 +8,12 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import conversation, export, outbound, summary, whatsapp
+from . import conversation, export, outbound, sms, summary, telegram, testpage, whatsapp
 from .config import get_settings
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)   # its request log would print the Telegram token
 log = logging.getLogger("kane")
 
 SCHEDULER_LOCK = advisory_key("kane:scheduler")
@@ -54,14 +55,18 @@ async def _scheduler_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await open_pool()
-    task = asyncio.create_task(_scheduler_loop()) if get_settings().scheduler_enabled else None
+    loops = [_scheduler_loop] if get_settings().scheduler_enabled else []
+    loops += [channel.poll_loop for channel in (telegram, sms) if channel.enabled()]
+    tasks = [asyncio.create_task(loop()) for loop in loops]
     yield
-    if task:
+    for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     await close_pool()
 
 
 app = FastAPI(title="Kanè", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(testpage.router)
 
 
 @app.get("/healthz")

@@ -16,6 +16,10 @@ CATALOG: dict[str, tuple[str, str]] = {
         "Byenveni nan Kanè! Mwen se kaye lavant ou sou WhatsApp. Ki jan ou rele, e kisa ou vann?",
         "Welcome to Kanè! I'm your sales notebook on WhatsApp. What is your name, and what do you sell?",
     ),
+    "welcome_other": (          # Telegram, SMS and the test page
+        "Byenveni nan Kanè! Mwen se kaye lavant ou. Ki jan ou rele, e kisa ou vann?",
+        "Welcome to Kanè! I'm your sales notebook. What is your name, and what do you sell?",
+    ),
     "not_enrolled": (
         "Bonjou! Kanè poko louvri pou tout moun. N ap kontakte w lè l pare. Mèsi!",
         "Hello! Kanè isn't open to everyone yet. We'll contact you when it is. Thank you!",

@@ -10,7 +10,7 @@ from datetime import datetime, time, timedelta
 from . import clock
 from .config import get_settings
 from .db import fetchall, fetchone, fetchval, transaction
-from . import whatsapp
+from . import channels, sms
 
 QUIET_START = time(21, 30)
 QUIET_END = time(6, 30)
@@ -19,16 +19,18 @@ QUIET_END = time(6, 30)
 class Outbox:
     """Collects message ids queued during one transaction; flush() sends them after commit."""
 
-    def __init__(self) -> None:
+    def __init__(self, channel: str | None = None) -> None:
+        self.channel = channel        # None = the channel the seller wrote on last
         self.ids: list = []
         self.texts: list[str] = []
         self.direct: list[tuple[str, str]] = []   # (phone, text) sent without a log row: after DELETE EVERYTHING
 
     async def queue(self, conn, seller: dict, text: str, kind: str = "text") -> None:
+        channel = self.channel or await last_channel(conn, seller["id"])
         mid = await fetchval(conn, """
             insert into messages (seller_id, direction, channel, kind, body, status, created_at)
-            values (%s, 'outbound', 'whatsapp', %s, %s, 'queued', %s) returning id""",
-                             (seller["id"], kind, text, clock.now()))
+            values (%s, 'outbound', %s, %s, %s, 'queued', %s) returning id""",
+                             (seller["id"], channel, kind, text, clock.now()))
         self.ids.append(mid)
         self.texts.append(text)
 
@@ -40,7 +42,7 @@ class Outbox:
         for mid in self.ids:
             await send_queued(mid)
         for phone, text in self.direct:
-            await whatsapp.send_text(phone, text)
+            await channels.send(self.channel or "whatsapp", phone, text)
 
 
 def in_quiet_hours(local: datetime) -> bool:
@@ -48,8 +50,16 @@ def in_quiet_hours(local: datetime) -> bool:
     return t >= QUIET_START or t < QUIET_END
 
 
+async def last_channel(conn, seller_id) -> str:
+    """Where the seller wrote last: the summary goes there."""
+    return await fetchval(conn, """select channel from seller_channels where seller_id = %s
+                                   order by last_inbound_at desc nulls last limit 1""", (seller_id,)) or "whatsapp"
+
+
 async def window_open(conn, seller_id) -> bool:
-    """WhatsApp 24-hour customer service window (§5.3)."""
+    """WhatsApp 24-hour customer service window (§5.3). Other channels have no such limit."""
+    if await last_channel(conn, seller_id) != "whatsapp":
+        return True
     last = await fetchval(conn, """select max(last_inbound_at) from seller_channels
                                    where seller_id = %s and channel = 'whatsapp'""", (seller_id,))
     return last is not None and clock.now() - last < timedelta(hours=24)
@@ -67,12 +77,15 @@ async def _cost_estimate(conn) -> float:
 
 async def send_queued(message_id) -> None:
     async with transaction() as conn:
-        row = await fetchone(conn, """select m.id, m.body, m.status, s.phone_e164 from messages m
+        row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, s.phone_e164 from messages m
                                       join sellers s on s.id = m.seller_id where m.id = %s for update""", (message_id,))
         if not row or row["status"] != "queued":
             return
-        cost = await _cost_estimate(conn)
-    status, provider_id = await whatsapp.send_text(row["phone_e164"], row["body"])
+        if row["channel"] == "whatsapp":
+            cost = await _cost_estimate(conn)
+        else:
+            cost = sms.cost(row["body"]) if row["channel"] == "sms" else 0.0
+    status, provider_id = await channels.send(row["channel"], row["phone_e164"], row["body"])
     async with transaction() as conn:
         await conn.execute("""update messages set status=%s, provider_message_id=coalesce(%s, provider_message_id),
                               cost_usd_estimate=%s where id=%s""", (status, provider_id, cost, message_id))

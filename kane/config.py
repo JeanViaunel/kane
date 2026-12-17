@@ -36,6 +36,20 @@ class Settings:
     # For the pilot, list the 20 sellers so a stranger who finds the number gets a polite "not yet".
     allowed_numbers: str = field(default_factory=lambda: os.environ.get("ALLOWED_NUMBERS", ""))
 
+    # Telegram bot (optional). Empty token = off. Allowed ids: comma-separated, empty = nobody, * = everyone.
+    telegram_bot_token: str = field(default_factory=lambda: os.environ.get("TELEGRAM_BOT_TOKEN", ""))
+    allowed_telegram_ids: str = field(default_factory=lambda: os.environ.get("ALLOWED_TELEGRAM_IDS", ""))
+
+    # SMS through Twilio (optional). Off until all three are set. ALLOWED_NUMBERS applies here too.
+    twilio_account_sid: str = field(default_factory=lambda: os.environ.get("TWILIO_ACCOUNT_SID", ""))
+    twilio_auth_token: str = field(default_factory=lambda: os.environ.get("TWILIO_AUTH_TOKEN", ""))
+    twilio_from_number: str = field(default_factory=lambda: os.environ.get("TWILIO_FROM_NUMBER", ""))
+    sms_poll_seconds: float = field(default_factory=lambda: _float("SMS_POLL_SECONDS", 5.0))
+    sms_part_cost_usd: float = field(default_factory=lambda: _float("SMS_PART_COST_USD", 0.0))
+
+    # Chat page at /test, home network only (testpage.py)
+    test_page_enabled: bool = field(default_factory=lambda: _bool("TEST_PAGE_ENABLED", False))
+
     # Parser (§9, §15.1)
     parser_mode: str = field(default_factory=lambda: os.environ.get("PARSER_MODE", "claude"))  # claude | rules
     parser_model: str = field(default_factory=lambda: os.environ.get("PARSER_MODEL", "claude-haiku-5-5"))
@@ -62,6 +76,10 @@ class Settings:
     @property
     def allowed(self) -> set[str]:
         return {n.strip() for n in self.allowed_numbers.split(",") if n.strip()}
+
+    @property
+    def allowed_telegram(self) -> set[str]:
+        return {n.strip() for n in self.allowed_telegram_ids.split(",") if n.strip()}
 
 
 _settings: Settings | None = None
