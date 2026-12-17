@@ -13,13 +13,13 @@ Two rules for every step:
 
 | Item | About |
 |---|---|
-| Hetzner server CX23 (app, database, HTTPS) + Storage Box BX11 for backups | €9.19 a month before VAT, billed by the hour (prices checked Dec 17, 2026) |
+| Hetzner server CX23 (app, database, HTTPS) + Storage Box BX11 for backups | €9.19 a month before VAT, billed by the hour (prices checked Dec 17, 2026). If the CX23 is out of stock, the CPX12 fallback makes it €13.19 |
 | A domain or subdomain for the HTTPS address | €0 if you own one, about €1 a month if not |
 | Claude API (Haiku 5.5, Sonnet 5.5 only when unsure) | $1 to $5 for the whole pilot |
 | WhatsApp replies | First 1,000 a month free, then about $0.0113 each: roughly $20 to $40 for the pilot in confirm mode |
 | AssemblyAI voice notes (optional) | Under $1 |
 | Haitian SIM card for the Kanè number | Local price |
-| **Total** | **About $35 to $55** for the pilot |
+| **Total** | **About $35 to $60** for the pilot |
 
 ## The schedule
 
@@ -94,7 +94,8 @@ first, which an unverified account is allowed to do in small numbers.
 
 Follow `deploy/hetzner/README.md` in the repository, sections 1 to 5. In short:
 
-1. Order a **CX23** server (Ubuntu 24.04, Nuremberg or Falkenstein) and paste `deploy/hetzner/cloud-init.yaml`
+1. Order a **CX23** server (Ubuntu 24.04, Nuremberg or Helsinki), or the **CPX12** in Helsinki if the CX23 isn't offered,
+   and paste `deploy/hetzner/cloud-init.yaml`
    as its cloud config. Point your domain's **A record** at the server's address.
 2. Give the server a read-only deploy key on GitHub and clone the code to `/opt/kane/app`.
 3. Run `make-env.sh kane.yourdomain.com`, then fill `/opt/kane/.env` with `nano`:

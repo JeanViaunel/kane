@@ -1,6 +1,6 @@
 # Kanè on a Hetzner server
 
-Written December 17, 2026. Prices are what Hetzner's site showed on that date, before VAT.
+Written December 17, 2026. Prices are what Hetzner's site showed on that date, before VAT, and include the server's IPv4 address.
 
 One small server runs everything: the Kanè app (which also sends the 7 PM summaries), the Postgres
 database, and Caddy, which gets a free HTTPS certificate so Meta can reach the WhatsApp webhook.
@@ -10,13 +10,25 @@ Every night the database is copied to a Hetzner Storage Box, so a lost server do
 
 | Item | Choice | Per month |
 |---|---|---|
-| Server | **CX23** (2 vCPU, 4 GB RAM, 40 GB disk), location **Nuremberg** or **Falkenstein**, image **Ubuntu 24.04** | €5.49 + €0.50 for the IPv4 address = **€5.99** |
-| Backups | **Storage Box BX11** (1 TB), same country | **€3.20** |
+| Server | **CX23** (2 vCPU, 4 GB RAM, 40 GB disk, 20 TB traffic), location **Nuremberg** or **Helsinki**, image **Ubuntu 24.04** | **€5.99** |
+| Backups | **Storage Box BX11** (1 TB), Germany or Finland | **€3.20** |
 | Domain | A subdomain of a domain you already own (for example `kane.yourdomain.com`), or a new domain | €0 if you own one, about €1 a month if not |
 | **Total** | | **About €9.19 a month** before VAT |
 
 Germany is far from Haiti, but WhatsApp messages go through Meta first, so sellers won't notice the distance.
-If you'd rather keep the data in the US, the Ashburn location offers CPX11 at about $21 a month instead.
+**If the CX23 can't be ordered.** On December 17, 2026, Hetzner's page marked the CX23 and the other
+Cost-Optimized servers as "not available" for now; Hetzner adds stock back from time to time. If the console
+won't let you pick it, order this instead. Everything else in this guide stays the same:
+
+| Fallback | Specs | Per month |
+|---|---|---|
+| **CPX12** in **Helsinki** (Shared vCPU > Regular Performance) | 1 AMD vCPU, 2 GB RAM, 40 GB disk, 20 TB traffic | **€9.99** (€11.99 in Nuremberg or Falkenstein) |
+
+With the Storage Box that's about **€13.19 a month**. One vCPU and 2 GB is plenty for 20 sellers; the setup also
+adds 2 GB of swap so a code update can't run the server out of memory. Hetzner's even cheaper CPX02
+(1 vCPU, 1 GB RAM, €5.49 in Helsinki) would be too tight for the app, the database and Caddy together.
+
+If you'd rather keep the data in the US, Ashburn offers the CPX11 (2 vCPU, 2 GB RAM) at about €17.99 a month.
 Hetzner raised prices twice in 2026, so check the order page.
 
 Hetzner bills by the hour up to the monthly price. Deleting the server stops the charge.
@@ -30,7 +42,8 @@ Hetzner bills by the hour up to the monthly price. Deleting the server stops the
 ## 1. Create the server (15 minutes)
 
 1. Hetzner Cloud console > your project > **Add server**.
-2. Location Nuremberg or Falkenstein, image **Ubuntu 24.04**, type **Shared vCPU > CX23**.
+2. Location Nuremberg or Helsinki, image **Ubuntu 24.04**, type **Shared vCPU > Cost-Optimized > CX23**
+   (or the fallback **Regular Performance > CPX12** in Helsinki if CX23 isn't offered).
 3. **SSH keys**: add your public key (`~/.ssh/id_ed25519.pub`).
 4. **Cloud config**: paste the whole of `deploy/hetzner/cloud-init.yaml` from the repository.
    It installs Docker, the firewall (only ports 22, 80 and 443 open), fail2ban and automatic

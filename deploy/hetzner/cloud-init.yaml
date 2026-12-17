@@ -12,6 +12,12 @@
 timezone: Etc/UTC
 package_update: true
 package_upgrade: true
+# 2 GB of swap, so a small server (like the CPX12 fallback) can't run out of memory during an update.
+swap:
+  filename: /swapfile
+  size: 2G
+  maxsize: 2G
+
 packages:
   - docker.io
   - docker-compose-v2
