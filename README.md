@@ -49,7 +49,9 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
 | `tests/` | Unit tests, conversation tests against Postgres, the Kreyòl sample set |
 | `scripts/simulate.py` | Full local end-to-end run through signed webhooks |
 | `scripts/eval_parser.py` | Accuracy of a parser on the Kreyòl sample set |
-| `Dockerfile`, `deploy/hetzner/` | Hetzner deploy: Docker Compose (app, Postgres 16, Caddy for HTTPS), server hardening, off-server backups |
+| `Dockerfile`, `deploy/raspberry-pi/` | Main deploy: a Raspberry Pi 5 at home (app, Postgres 16, Caddy, Cloudflare Tunnel for HTTPS with no router ports opened), Pi hardening, guide with the hardware to buy |
+| `deploy/hetzner/` | Fallback deploy: one Hetzner server (Caddy gets the HTTPS certificate), cloud-init hardening |
+| `deploy/common/` | Shared by both: settings file, updates, nightly encrypted backups to a Hetzner Storage Box, restore |
 
 ## Run it locally
 
@@ -82,7 +84,7 @@ PARSER_MODE=claude ANTHROPIC_API_KEY=... python scripts/eval_parser.py     # rea
 2. Run `scripts/eval_parser.py` with the real key; aim for 90% or more fully right.
 3. Put the 20 sellers' numbers in `ALLOWED_NUMBERS`, so anyone else who finds the number gets a polite "not yet".
 
-Deploying: see `../Kane-Setup-Guide.md`.
+Deploying: see `docs/Kane-Setup-Guide.md` (Raspberry Pi first, Hetzner as the fallback).
 
 ## Data and privacy
 

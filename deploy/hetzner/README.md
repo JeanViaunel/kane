@@ -81,7 +81,7 @@ git clone git@github.com:JeanViaunel/kane.git /opt/kane/app
 ## 3. Settings and secrets (10 minutes)
 
 ```bash
-/opt/kane/app/deploy/hetzner/make-env.sh kane.yourdomain.com
+/opt/kane/app/deploy/common/make-env.sh hetzner kane.yourdomain.com
 nano /opt/kane/.env
 ```
 
@@ -115,7 +115,7 @@ Only those addresses and the seller report links are open to the internet. Every
 3. On the server:
 
    ```bash
-   sudo /opt/kane/app/deploy/hetzner/setup-backups.sh u123456
+   sudo /opt/kane/app/deploy/common/setup-backups.sh u123456
    ```
 
    It asks for the Storage Box password once, sets up an encrypted backup there, runs the first backup,
@@ -129,13 +129,13 @@ The server also keeps the last 3 nightly copies in `/var/backups/kane`. The Stor
 
 | To | Run |
 |---|---|
-| Put new code live | `/opt/kane/app/deploy/hetzner/update.sh` |
+| Put new code live | `/opt/kane/app/deploy/common/update.sh` |
 | See the app's log | `cd /opt/kane/app/deploy/hetzner && docker compose --env-file /opt/kane/.env logs -f app` |
 | Open the database (daily checks, Step 9 of the main guide) | `docker compose --env-file /opt/kane/.env exec db psql -U kane kane` |
 | Run a backup now | `sudo systemctl start kane-backup` |
 | See when backups ran | `systemctl list-timers kane-backup` and `journalctl -u kane-backup` |
-| Restore the newest local copy | `sudo /opt/kane/app/deploy/hetzner/restore.sh` (type RESTORE to confirm) |
-| Restore from the Storage Box | `sudo /opt/kane/app/deploy/hetzner/restore.sh latest` |
+| Restore the newest local copy | `sudo /opt/kane/app/deploy/common/restore.sh` (type RESTORE to confirm) |
+| Restore from the Storage Box | `sudo /opt/kane/app/deploy/common/restore.sh latest` |
 | Change a setting | `nano /opt/kane/.env`, then `docker compose --env-file /opt/kane/.env up -d` |
 
 The server installs security updates by itself and restarts at 08:00 UTC (3 AM in Haiti) when an update needs it.

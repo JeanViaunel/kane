@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time backup setup, run as root on the server after you order the Storage Box:
+# One-time backup setup, run as root on the server (or the Pi) after you order the Storage Box:
 #   sudo ./setup-backups.sh u123456
 # u123456 is the Storage Box username from Hetzner's console (turn on "SSH support" there first).
 set -euo pipefail

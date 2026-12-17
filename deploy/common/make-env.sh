@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Writes /opt/kane/.env with fresh random secrets. Run once on the server:
-#   ./make-env.sh kane.example.com
+#   ./make-env.sh raspberry-pi kane.example.com     (the Pi at home)
+#   ./make-env.sh hetzner kane.example.com          (a Hetzner server)
 # Then open /opt/kane/.env and fill the empty Meta, Anthropic and seller lines.
 set -euo pipefail
 
-DOMAIN="${1:?usage: make-env.sh <domain>   e.g. make-env.sh kane.example.com}"
+USAGE="usage: make-env.sh <raspberry-pi|hetzner> <domain>   e.g. make-env.sh raspberry-pi kane.example.com"
+DEPLOY="${1:?$USAGE}"
+DOMAIN="${2:?$USAGE}"
+case "$DEPLOY" in raspberry-pi|hetzner) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 ENV_FILE="${KANE_ENV_FILE:-/opt/kane/.env}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXAMPLE="$HERE/../../.env.example"
@@ -19,7 +23,12 @@ rand() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 umask 077
 {
   echo "# Kanè settings for this server. Written by make-env.sh on $(date -u +%F). Keep this file private."
+  echo "KANE_DEPLOY=$DEPLOY"
   echo "KANE_DOMAIN=$DOMAIN"
+  if [[ "$DEPLOY" == raspberry-pi ]]; then
+    echo "# Paste the Cloudflare Tunnel token after the = (Zero Trust > Networks > Tunnels)."
+    echo "TUNNEL_TOKEN="
+  fi
   echo "POSTGRES_PASSWORD=$(rand)"
   # Copy the example without comments, then fill in what we know.
   grep -v '^\s*#' "$EXAMPLE" | sed -e 's/[[:space:]]\+#.*$//' -e '/^\s*$/d' \

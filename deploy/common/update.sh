@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Pulls the newest code from GitHub and restarts Kanè. Run as the kane user:  /opt/kane/app/deploy/hetzner/update.sh
+# Pulls the newest code from GitHub and restarts Kanè. Run as the server's login user:  /opt/kane/app/deploy/common/update.sh
 set -euo pipefail
 APP_DIR="${KANE_APP_DIR:-/opt/kane/app}"
 ENV_FILE="${KANE_ENV_FILE:-/opt/kane/.env}"
+# Which setup this server uses (hetzner or raspberry-pi), as make-env.sh wrote it.
+deploy_dir() { local d; d="$(sed -n 's/^KANE_DEPLOY=//p' "$ENV_FILE" | tail -n 1)"; echo "$APP_DIR/deploy/${d:-hetzner}"; }
 
 git -C "$APP_DIR" pull --ff-only
-cd "$APP_DIR/deploy/hetzner"
+cd "$(deploy_dir)"
 docker compose --env-file "$ENV_FILE" up -d --build --remove-orphans
 docker image prune -f >/dev/null
 

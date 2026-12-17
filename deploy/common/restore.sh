@@ -8,6 +8,8 @@ APP_DIR="${KANE_APP_DIR:-/opt/kane/app}"
 ENV_FILE="${KANE_ENV_FILE:-/opt/kane/.env}"
 BACKUP_ENV="${KANE_BACKUP_ENV:-/opt/kane/backup.env}"
 LOCAL_DIR="${KANE_LOCAL_BACKUPS:-/var/backups/kane}"
+# Which setup this server uses (hetzner or raspberry-pi), as make-env.sh wrote it.
+deploy_dir() { local d; d="$(sed -n 's/^KANE_DEPLOY=//p' "$ENV_FILE" | tail -n 1)"; echo "$APP_DIR/deploy/${d:-hetzner}"; }
 src="${1:-}"
 
 tmp=""
@@ -34,7 +36,7 @@ if [[ "${KANE_RESTORE_YES:-}" != "yes" ]]; then
   [[ "$ok" == "RESTORE" ]] || { echo "Cancelled."; exit 1; }
 fi
 
-cd "$APP_DIR/deploy/hetzner"
+cd "$(deploy_dir)"
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 dc stop app
 dc exec -T db pg_restore -U kane -d kane --clean --if-exists --no-owner --single-transaction < "$file"
