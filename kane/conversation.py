@@ -20,14 +20,14 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import channels, clock, ledger, questions, stt, whatsapp
+from . import access, channels, clock, ledger, questions, stt, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
 from . import report
 from .normalize import UNIT_WORDS, money, norm_word, parse_clock, resolve_currency, to_htg
 from .outbound import Outbox
-from .parser import ParseContext, ParseOutcome, get_parser
+from .parser import ParseContext, ParseOutcome, RulesOnlyParser, get_parser
 from .rules_parser import NO, SKIP, YES, RulesParser, _prep
 from .schema import Item, ParseResult, Question, Sale
 
@@ -66,14 +66,9 @@ async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
         await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key("phone:" + inb.phone_e164),))
         seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
         if seller is None:
-            if not channels.is_allowed(inb.channel, inb.phone_e164):
-                # Strangers: no row about them is kept; they get one polite line per message.
-                box.send_unlogged(inb.phone_e164, C.t("not_enrolled"))
-                seller = None
-            else:
-                seller = await fetchone(conn, """insert into sellers (phone_e164, created_at) values (%s, %s)
-                                                 on conflict (phone_e164) do nothing returning *""",
-                                        (inb.phone_e164, clock.now()))
+            seller = await _admit(conn, inb, box)
+        elif seller["access"] == "blocked":
+            return []        # nothing stored, nothing sent
         if seller is not None:
             await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
                                   values (%s, %s, %s, %s) on conflict do nothing""",
@@ -91,6 +86,8 @@ async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
             turn = Turn(conn, seller, msg_id, (inb.text or "").strip(), box)
             if await _rate_limited(turn):
                 pass
+            elif seller["access"] == "paused" and not await _allowed_while_paused(turn):
+                await _paused(turn)
             else:
                 await _route(turn, inb)
     await box.flush()
@@ -127,6 +124,41 @@ async def retry_pending_parses() -> int:
             n += 1
         await box.flush()
     return n
+
+
+async def _admit(conn, inb: whatsapp.Inbound, box: Outbox) -> dict | None:
+    """Someone Kanè doesn't know yet. Turned-away people leave no row: one polite line and a count."""
+    ok, why, code = await access.admit(conn, inb.channel, inb.phone_e164, inb.text)
+    if ok and code is not None and not await access.use_code(conn, code["code"]):
+        ok, why = False, "code_not_valid"
+    if not ok:
+        await access.bump(conn, "signup_full" if why == "signup_full" else "turned_away")
+        box.send_unlogged(inb.phone_e164, C.t(why))
+        return None
+    return await fetchone(conn, """insert into sellers (phone_e164, created_at, source, invite_code) values (%s,%s,%s,%s)
+                                   on conflict (phone_e164) do nothing returning *""",
+                          (inb.phone_e164, clock.now(), why, code["code"] if code else None))
+
+
+PAUSE_ALLOWED = {"stop", "start", "export", "delete_all"}
+
+
+async def _allowed_while_paused(turn: Turn) -> bool:
+    """A paused seller can still stop messages, get their data or delete it."""
+    if turn.pending is None:
+        turn.pending = await get_pending(turn.conn, turn.seller["id"])
+    if turn.pending and turn.pending["kind"] == "delete_confirm":
+        return True
+    r = RulesParser({}).parse(turn.text)
+    return r.type == "settings" and r.settings is not None and r.settings.action in PAUSE_ALLOWED
+
+
+async def _paused(turn: Turn) -> None:
+    await turn.conn.execute("update messages set status='paused' where id=%s", (turn.msg_id,))
+    last = turn.seller["paused_notice_at"]
+    if last is None or clock.now() - last > timedelta(hours=24):
+        await turn.conn.execute("update sellers set paused_notice_at=%s where id=%s", (clock.now(), turn.seller["id"]))
+        await turn.say(C.t("paused"))
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +428,7 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
     elif p and quick.type == "prompt_answer" and quick.confidence >= 0.9:
         result = quick
     if result is None:
-        outcome = await get_parser().parse(text, await _context(turn))
+        outcome = await (await _parser_for(turn)).parse(text, await _context(turn))
         await _log_runs(turn, outcome)
         result = outcome.result
         if result is None:
@@ -409,6 +441,22 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
                     await turn.say(C.t("processing_later"))
             return
     await _dispatch(turn, result)
+
+
+async def _parser_for(turn: Turn):
+    """The configured parser, or the rules parser when the admin switched it on or this seller is past
+    today's model spend cap (SELLER_DAILY_SPEND_CAP_USD, day in Haiti time)."""
+    p = get_parser()
+    if isinstance(p, RulesOnlyParser):
+        return p
+    if await access.rules_only(turn.conn):
+        return RulesOnlyParser()
+    start, _ = access.day_bounds(access.local_day())
+    spent = await fetchval(turn.conn, """select coalesce(sum(cost_usd_estimate), 0) from parse_runs
+                                         where seller_id=%s and created_at >= %s""", (turn.seller["id"], start))
+    if float(spent) >= get_settings().seller_daily_spend_cap_usd:
+        return RulesOnlyParser()
+    return p
 
 
 async def _dispatch(turn: Turn, r: ParseResult) -> None:

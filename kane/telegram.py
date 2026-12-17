@@ -38,8 +38,10 @@ def parse_update(update: dict) -> Inbound | None:
                 profile_name=sender.get("first_name"), timestamp=m.get("date"), channel="telegram")
     if "text" in m:
         text = m["text"]
-        if text.split(maxsplit=1)[:1] == ["/start"]:
-            text = "Bonjou"         # Telegram's Start button
+        parts = text.split(maxsplit=1)
+        if parts[:1] == ["/start"]:
+            # Telegram's Start button. A t.me/<bot>?start=CODE link adds the invite code after it.
+            text = "Bonjou" + (f" {parts[1]}" if len(parts) > 1 else "")
         return Inbound(kind="text", text=text, **base)
     voice = m.get("voice") or m.get("audio")
     if voice:
@@ -84,9 +86,13 @@ async def _handle(update: dict) -> None:
     inb = parse_update(update)
     if inb is None:
         return
+    chat_id = inb.phone_e164.removeprefix(channels.TELEGRAM_PREFIX)
     if (inb.text or "").strip() == "/id":
-        chat_id = inb.phone_e164.removeprefix(channels.TELEGRAM_PREFIX)
         await send_text(chat_id, chat_id)  # so a new seller can tell staff which id to allow
+        return
+    from . import ops
+    if ops.is_ops_chat(chat_id) and (inb.text or "").startswith("/"):
+        await send_text(chat_id, await ops.command(inb.text or ""))
         return
     await conversation.handle_inbound(inb)
 

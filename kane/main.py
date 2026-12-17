@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import conversation, export, outbound, report, sms, summary, telegram, testpage, whatsapp
+from . import admin, clock, conversation, export, ops, outbound, report, sms, summary, telegram, testpage, whatsapp
 from .config import get_settings
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
@@ -29,7 +29,8 @@ async def scheduler_tick() -> dict:
         try:
             out = {"summaries": await summary.run_due(),
                    "retried": await conversation.retry_pending_parses(),
-                   "resent": await outbound.resend_failed_queued()}
+                   "resent": await outbound.resend_failed_queued(),
+                   "ops": await ops.tick()}
             async with transaction() as c2:
                 await c2.execute("delete from pending_prompts where expires_at < now()")
             return out
@@ -67,6 +68,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Kanè", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(testpage.router)
+app.include_router(admin.router)
 
 
 @app.get("/healthz")
@@ -144,6 +146,8 @@ async def report_page(token: str, p: str | None = None, d: str | None = None):
         if not seller:
             return _link_gone()
         page = await report.render(conn, seller, token, p, d)
+        await conn.execute("insert into report_views (seller_id, period, created_at) values (%s, %s, %s)",
+                           (sid, (p or "day")[:10], clock.now()))
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 

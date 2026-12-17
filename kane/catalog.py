@@ -24,6 +24,30 @@ CATALOG: dict[str, tuple[str, str]] = {
         "Bonjou! Kanè poko louvri pou tout moun. N ap kontakte w lè l pare. Mèsi!",
         "Hello! Kanè isn't open to everyone yet. We'll contact you when it is. Thank you!",
     ),
+    "need_code": (
+        "Bonjou! Pou kounye a, Kanè mache ak kòd envitasyon. Si w gen yon kòd, voye l ban mwen.",
+        "Hello! For now, Kanè works with invite codes. If you have a code, send it to me.",
+    ),
+    "code_not_valid": (
+        "Kòd sa a pa mache ankò. Mande moun ki ba ou l la yon lòt kòd.",
+        "That code doesn't work anymore. Ask the person who gave it to you for a new one.",
+    ),
+    "signup_full": (
+        "Bonjou! Kanè gen anpil moun k ap enskri jodi a. Tanpri ekri nou ankò demen.",
+        "Hello! Many people are signing up for Kanè today. Please write to us again tomorrow.",
+    ),
+    "paused": (
+        "Kanè sispann pou kont ou pou kounye a. Nou kenbe mesaj ou yo. N ap fè w konnen lè l reprann.",
+        "Kanè is paused for your account for now. We're keeping your messages. We'll let you know when it's back.",
+    ),
+    "nudge_first_sale": (
+        "Bonjou {name}! Ou poko voye m okenn vant. Eseye kounye a: ekri sa w vann, egzanp \"2 diri 100\".",
+        "Hi {name}! You haven't sent me a sale yet. Try now: write what you sold, for example \"2 rice 100\".",
+    ),
+    "report_tip": (
+        "Konsèy: ekri RAPÒ pou w wè lavant ou pou jodi a, RAPÒ SEMÈN pou semèn nan, oswa RAPÒ MWA pou mwa a.",
+        "Tip: write REPORT to see your sales for today, REPORT WEEK for the week, or REPORT MONTH for the month.",
+    ),
     "ask_currency": (
         "Mèsi {name}! Ou konte an goud oswa an dola ayisyen?",
         "Thanks {name}! Do you count in gourdes or Haitian dollars?",
