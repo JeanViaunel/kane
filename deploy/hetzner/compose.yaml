@@ -1,0 +1,61 @@
+# Kanè on one Hetzner server: the app, Postgres 16 and Caddy (automatic HTTPS).
+# Run from /opt/kane/app/deploy/hetzner:  docker compose --env-file /opt/kane/.env up -d --build
+# Only Caddy publishes ports (80, 443). The app and the database are reachable only inside this network.
+name: kane
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kane
+      POSTGRES_USER: kane
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /opt/kane/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kane -d kane"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    shm_size: 128mb
+    logging: &logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  app:
+    build:
+      context: ../..
+    image: kane-app:latest
+    restart: unless-stopped
+    env_file: ${KANE_ENV_FILE:-/opt/kane/.env}
+    environment:
+      DATABASE_URL: postgresql://kane:${POSTGRES_PASSWORD}@db:5432/kane
+      TZ: UTC
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logs
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KANE_DOMAIN: ${KANE_DOMAIN:?set KANE_DOMAIN in /opt/kane/.env}
+      CADDY_TLS: ${CADDY_TLS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    logging: *logs
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

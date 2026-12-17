@@ -18,7 +18,7 @@ _pool: AsyncConnectionPool | None = None
 
 
 def _conninfo(url: str) -> str:
-    # Render and Heroku-style URLs may start with postgres://
+    # Some hosts give URLs that start with postgres://
     return url.replace("postgres://", "postgresql://", 1)
 
 

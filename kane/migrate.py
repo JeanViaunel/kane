@@ -1,4 +1,4 @@
-"""`python -m kane.migrate` applies pending database migrations. Render runs it before each start."""
+"""`python -m kane.migrate` applies pending database migrations. The server runs it before each start."""
 from .db import run_migrations
 
 if __name__ == "__main__":

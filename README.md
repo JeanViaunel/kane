@@ -49,7 +49,7 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
 | `tests/` | Unit tests, conversation tests against Postgres, the Kreyòl sample set |
 | `scripts/simulate.py` | Full local end-to-end run through signed webhooks |
 | `scripts/eval_parser.py` | Accuracy of a parser on the Kreyòl sample set |
-| `render.yaml` | Render deploy: one web service + one Postgres 16 database |
+| `Dockerfile`, `deploy/hetzner/` | Hetzner deploy: Docker Compose (app, Postgres 16, Caddy for HTTPS), server hardening, off-server backups |
 
 ## Run it locally
 

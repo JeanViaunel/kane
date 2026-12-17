@@ -149,11 +149,11 @@ PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta na
 <h2>Konfidansyalite</h2>
 <p>Kanè se yon kaye lavant sou WhatsApp pou ti machann. Nou kenbe mesaj ou voye ba nou, vant ak lis kredi ou, pou nou ka montre w total ou yo. Nou pa janm vann done w, e nou pa janm ekri kliyan w yo.</p>
 <p>Ou ka mande yon kopi tout done w nenpòt lè (ekri VOYE DONE M) oswa efase tout (ekri EFASE TOUT). Si w pa vle resevwa mesaj nou ankò, ekri STOP.</p>
-<p>Pou analize mesaj yo, nou itilize sèvis Anthropic (Claude) ak, pou nòt vokal, AssemblyAI. Done yo estoke sou Render.</p>
+<p>Pou analize mesaj yo, nou itilize sèvis Anthropic (Claude) ak, pou nòt vokal, AssemblyAI. Done yo estoke sou yon sèvè Kanè lwe kay Hetzner.</p>
 <h2>Privacy</h2>
 <p>Kanè is a WhatsApp sales notebook for small traders. We keep the messages you send, your sales and your credit list so we can show you your totals. We never sell your data and never contact your customers.</p>
 <p>You can get a copy of all your data at any time (write VOYE DONE M) or delete everything (write EFASE TOUT). To stop our messages, write STOP.</p>
-<p>Messages are read by Anthropic's Claude and, for voice notes, AssemblyAI. Data is stored on Render.</p>
+<p>Messages are read by Anthropic's Claude and, for voice notes, AssemblyAI. Data is stored on a server Kanè rents from Hetzner.</p>
 </body></html>"""
 
 

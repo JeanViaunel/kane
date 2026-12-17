@@ -1,0 +1,97 @@
+#cloud-config
+# Paste this whole file into "Cloud config" when you create the server in Hetzner's console
+# (Ubuntu 24.04). It hardens the server and installs what Kanè needs. Nothing here holds a secret.
+#
+# What it does:
+#  - creates the user "kane" and gives it the SSH key you picked in the console; root login is turned off
+#  - SSH by key only (no passwords), fail2ban against password guessing
+#  - firewall: only SSH (22), HTTP (80) and HTTPS (443) are open
+#  - installs Docker, Docker Compose, git and restic (for backups)
+#  - automatic security updates, with a reboot at 08:00 UTC (3 AM in Haiti) when one needs it
+
+timezone: Etc/UTC
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - restic
+  - ufw
+  - fail2ban
+  - unattended-upgrades
+  - ca-certificates
+  - curl
+
+groups:
+  - docker
+
+users:
+  - default
+  - name: kane
+    gecos: Kane admin
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-kane-hardening.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      X11Forwarding no
+      MaxAuthTries 3
+      AllowUsers kane
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+  - path: /etc/apt/apt.conf.d/52kane-unattended
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "08:00";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+  - path: /etc/fail2ban/jail.d/sshd.local
+    permissions: "0644"
+    content: |
+      [sshd]
+      enabled = true
+      maxretry = 5
+      bantime = 1h
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "5" },
+        "live-restore": true
+      }
+
+runcmd:
+  # Give "kane" the same SSH key(s) Hetzner put on root, then lock root out of SSH.
+  - install -d -m 700 -o kane -g kane /home/kane/.ssh
+  - cp /root/.ssh/authorized_keys /home/kane/.ssh/authorized_keys
+  - chown kane:kane /home/kane/.ssh/authorized_keys
+  - chmod 600 /home/kane/.ssh/authorized_keys
+  - install -d -m 750 -o kane -g kane /opt/kane
+  # Firewall
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw allow 443/udp
+  - ufw --force enable
+  - systemctl enable --now docker fail2ban unattended-upgrades
+  - systemctl restart docker
+  - systemctl restart ssh
+  - echo "Kane server ready" > /etc/motd
+
+final_message: "Kanè server setup finished after $UPTIME seconds"
