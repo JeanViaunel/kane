@@ -158,13 +158,61 @@ at it, and run `make-env.sh hetzner kane.yourdomain.com`. Everything else in Ste
 
 1. **Kreyòl review**: a native speaker reads every reply in `app/kane/catalog.py` (the first text in each pair)
    and the expected answers in `app/tests/data/kreyol_samples.jsonl`, and marks anything that sounds wrong. I'll apply the fixes.
-2. **Seller list**: put the 20 sellers' numbers, with country code, in `ALLOWED_NUMBERS`, separated by commas.
+2. **How sellers join**: set `SIGNUP_MODE=invite` and fill `WHATSAPP_DISPLAY_NUMBER` and `TELEGRAM_BOT_USERNAME` in
+   `/opt/kane/.env`, then restart. Make one invite code per place or per person who signs sellers up (see
+   "Watching the pilot" below). Sellers type the code in their first message, or open the code's link, which fills
+   it in for them. Numbers in `ALLOWED_NUMBERS` still get in without a code, so you can keep your own there.
 3. **Consent**: whoever signs a seller up explains, in Kreyòl, that Kanè keeps their sales to show them totals,
    that they can get a copy or delete everything anytime, and that the training question is optional.
 
-## Step 9. During the pilot (Dec 24, 2026 – Jan 6, 2027)
+## Step 9. Watching the pilot (Dec 24, 2026 – Jan 6, 2027)
 
-Each day, on the Pi (`ssh <your-username>@kane.local`, from your home network), open the database with
+**Set up once (Wed, Dec 23):**
+
+1. **Your ops chat.** Send `/id` to the Kanè bot on Telegram from your own account. Put the number it answers in
+   `OPS_TELEGRAM_CHAT_ID` and restart. From then on that chat gets the daily summary and the alerts, and the
+   commands below work only there.
+2. **A check from outside (optional, free).** On healthchecks.io, add a check with a 5-minute period and a 15-minute
+   grace time, set it to alert your email or Telegram, and put its ping URL in `HEARTBEAT_URL`. If the Pi, the
+   internet at home or Kanè itself stops, the pings stop and Healthchecks tells you. Kanè can't report its own
+   death, so this is the alert that covers a power cut.
+3. **A second lock on the admin page (optional).** In Cloudflare Zero Trust, add an Access application for
+   `kane.yourdomain.com/admin*` that allows only your email. The page already needs a one-time sign-in link; this
+   adds an email check in front of it.
+
+**What you get:**
+
+- **📊 Daily summary** in the ops chat at 08:00 Taiwan time (about 19:00 in Haiti), for today in Haiti so far
+  against the same hours the day before: sellers, active sellers, messages, sales, how many are still active a
+  week after joining, reports opened, cost, and a health line. A seller counts as active on a day they sent any message.
+- **🔴 Alerts**, and a **🟢** message when the problem goes away: failed background jobs, model errors, messages
+  waiting more than 15 minutes, replies or voice notes failing, spend past the daily cap, and no seller message for
+  6 hours in the Haiti afternoon although sellers wrote that week (usually the webhook or the tunnel).
+- **The admin page** at `https://kane.yourdomain.com/admin`: today's numbers, 30-day charts, health, the seller list
+  with pause and block, invite codes, and the switches. Send `/admin` in the ops chat for a sign-in link; it works
+  once, for 10 minutes, and the sign-in lasts 12 hours. The page shows names, masked numbers and counts, never what sellers wrote.
+
+**Commands in the ops chat:**
+
+| Command | What it does |
+|---|---|
+| `/stats` | the daily summary, now |
+| `/admin` | a sign-in link for the admin page |
+| `/invite Mache Kafou 20 14` | a new invite code for Mache Kafou, 20 uses, valid 14 days (both numbers optional) |
+| `/codes` | every code, how many joined with it and its state |
+| `/endcode MACHE-KAFOU-7Q4` | stop a code |
+| `/mode invite` | who can sign up: `allowlist`, `invite`, or `open 20` (anyone, at most 20 new a day) |
+| `/rules on` | everyone on the built-in rules parser, no model calls (also switches on by itself past `DAILY_SPEND_CAP_USD`) |
+| `/hold on` | Kanè keeps reading but sends nothing to sellers; held replies are never sent later |
+
+**Pausing or blocking a seller** is on the admin page. A paused seller is told once a day that Kanè is paused for
+them; their messages are kept, and STOP, VOYE DONE M and EFASE TOUT still work. A blocked seller's messages are
+ignored and not stored.
+
+**New sellers** who haven't logged a sale 3 hours after signing up get one reminder, outside quiet hours. After a
+seller's third day with sales, their evening summary ends with a one-time tip about RAPÒ.
+
+**For the parser review**, the database views still work. On the Pi, open the database with
 `cd /opt/kane/app/deploy/raspberry-pi && docker compose --env-file /opt/kane/.env exec db psql -U kane kane` and run:
 
 ```sql

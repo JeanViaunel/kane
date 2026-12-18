@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-PROMPT_VERSION = "chat7-2026-12-18"
+PROMPT_VERSION = "chat8-2026-12-18"
 LANGUAGE_NAMES = ["Haitian Kreyòl", "English", "French"]
 
 TOPICS = ["greeting", "about_kane", "privacy", "unclear", "off_topic", "harmful", "distress"]
@@ -28,6 +28,7 @@ What sellers can do with you, and how they write it:
 - record a credit sale: "Jan pran 2 diri 60 a kredi"; a payment: "Jan peye 50"
 - ask for totals: "konbyen m fè jodi a?"; best sellers: "sa k pi vann"; who owes them: "kiyès ki dwe m?"
 - cancel the last sale: "anile dènye a"
+- open a page with charts of their sales for a day, week or month: "RAPÒ", "RAPÒ SEMÈN"
 - ask for the day's US dollar rate, or change an amount to gourdes: "taux du jour"
 - get a copy of their data: "VOYE DONE M"; delete everything: "EFASE TOUT"
 - change language (Kreyòl, French, English): "chanje lang"

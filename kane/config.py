@@ -65,8 +65,7 @@ class Settings:
     assemblyai_api_key: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_API_KEY", ""))
     assemblyai_speech_model: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_SPEECH_MODEL", ""))
 
-    # Guardrails: past this much model spend in a UTC day, the built-in rules parser takes over until midnight.
-    daily_llm_budget_usd: float = field(default_factory=lambda: _float("DAILY_LLM_BUDGET_USD", 1.0))
+    # Guardrails. The model spend caps are DAILY_SPEND_CAP_USD and SELLER_DAILY_SPEND_CAP_USD below.
     max_message_chars: int = field(default_factory=lambda: int(os.environ.get("MAX_MESSAGE_CHARS") or 800))
 
     # Voice notes in English through DeepSeek's speech API (needs DEEPSEEK_API_KEY). It doesn't know Kreyòl.
@@ -83,6 +82,29 @@ class Settings:
     rate_limit_per_minute: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_MINUTE", "30")))
     rate_limit_per_day: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_DAY", "500")))
     export_link_hours: int = field(default_factory=lambda: int(os.environ.get("EXPORT_LINK_HOURS", "24")))
+
+    # Sign-up (access.py). allowlist = ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS only (empty phone list = everyone);
+    # invite = listed people plus anyone with a valid invite code; open = anyone, up to SIGNUP_DAILY_CAP new a day.
+    # The admin page can change both; its choice wins over these defaults.
+    signup_mode: str = field(default_factory=lambda: os.environ.get("SIGNUP_MODE", "allowlist"))
+    signup_daily_cap: int = field(default_factory=lambda: int(os.environ.get("SIGNUP_DAILY_CAP", "20")))
+    # For the share links shown with each invite code. Digits only, with country code (wa.me), and the bot's username.
+    whatsapp_display_number: str = field(default_factory=lambda: os.environ.get("WHATSAPP_DISPLAY_NUMBER", ""))
+    telegram_bot_username: str = field(default_factory=lambda: os.environ.get("TELEGRAM_BOT_USERNAME", "").lstrip("@"))
+
+    # Monitoring (metrics.py, ops.py). Alerts, the daily digest and the ops commands go to this Telegram chat
+    # (send /id to the bot to get it). Empty = alerts are only written to the log.
+    ops_telegram_chat_id: str = field(default_factory=lambda: os.environ.get("OPS_TELEGRAM_CHAT_ID", ""))
+    ops_timezone: str = field(default_factory=lambda: os.environ.get("OPS_TIMEZONE", "Asia/Taipei"))
+    ops_digest_time: str = field(default_factory=lambda: os.environ.get("OPS_DIGEST_TIME", "08:00"))
+    metrics_timezone: str = field(default_factory=lambda: os.environ.get("METRICS_TIMEZONE", "America/Port-au-Prince"))
+    # Dead-man check (healthchecks.io or similar): pinged every 5 minutes while the scheduler works.
+    heartbeat_url: str = field(default_factory=lambda: os.environ.get("HEARTBEAT_URL", ""))
+    # Model spend guards, in US dollars per day. Past the seller cap that seller uses the rules parser until
+    # midnight in Haiti; past the global cap everyone does, and you get an alert.
+    daily_spend_cap_usd: float = field(default_factory=lambda: _float("DAILY_SPEND_CAP_USD", 10.0))
+    seller_daily_spend_cap_usd: float = field(default_factory=lambda: _float("SELLER_DAILY_SPEND_CAP_USD", 0.5))
+    admin_session_hours: int = field(default_factory=lambda: int(os.environ.get("ADMIN_SESSION_HOURS", "12")))
 
     @property
     def allowed(self) -> set[str]:

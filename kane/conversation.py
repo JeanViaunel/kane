@@ -20,7 +20,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import channels, clock, ledger, questions, rates, smalltalk, stt, whatsapp
+from . import access, channels, clock, ledger, questions, rates, smalltalk, stt, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
@@ -29,6 +29,7 @@ from .outbound import Outbox
 from .parser import ParseContext, ParseOutcome, RulesOnlyParser, RunInfo, get_parser
 from .rules_parser import NO, SKIP, YES, RulesParser, _prep, language_request
 from .schema import PromptAnswer, Item, ParseResult, Question, Sale
+from . import report
 
 log = logging.getLogger("kane.conversation")
 
@@ -66,14 +67,9 @@ async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
         seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
         C.use(seller["language"] if seller else None)
         if seller is None:
-            if not channels.is_allowed(inb.channel, inb.phone_e164):
-                # Strangers: no row about them is kept; they get one polite line per message.
-                box.send_unlogged(inb.phone_e164, C.t("not_enrolled"))
-                seller = None
-            else:
-                seller = await fetchone(conn, """insert into sellers (phone_e164, created_at) values (%s, %s)
-                                                 on conflict (phone_e164) do nothing returning *""",
-                                        (inb.phone_e164, clock.now()))
+            seller = await _admit(conn, inb, box)
+        elif seller["access"] == "blocked":
+            return []        # nothing stored, nothing sent
         if seller is not None:
             await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
                                   values (%s, %s, %s, %s) on conflict do nothing""",
@@ -91,6 +87,8 @@ async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
             turn = Turn(conn, seller, msg_id, (inb.text or "").strip(), box)
             if await _rate_limited(turn):
                 pass
+            elif seller["access"] == "paused" and not await _allowed_while_paused(turn):
+                await _paused(turn)
             else:
                 await _route(turn, inb)
     await box.flush()
@@ -128,6 +126,41 @@ async def retry_pending_parses() -> int:
             n += 1
         await box.flush()
     return n
+
+
+async def _admit(conn, inb: whatsapp.Inbound, box: Outbox) -> dict | None:
+    """Someone Kanè doesn't know yet. Turned-away people leave no row: one polite line and a count."""
+    ok, why, code = await access.admit(conn, inb.channel, inb.phone_e164, inb.text)
+    if ok and code is not None and not await access.use_code(conn, code["code"]):
+        ok, why = False, "code_not_valid"
+    if not ok:
+        await access.bump(conn, "signup_full" if why == "signup_full" else "turned_away")
+        box.send_unlogged(inb.phone_e164, C.t(why))
+        return None
+    return await fetchone(conn, """insert into sellers (phone_e164, created_at, source, invite_code) values (%s,%s,%s,%s)
+                                   on conflict (phone_e164) do nothing returning *""",
+                          (inb.phone_e164, clock.now(), why, code["code"] if code else None))
+
+
+PAUSE_ALLOWED = {"stop", "start", "export", "delete_all"}
+
+
+async def _allowed_while_paused(turn: Turn) -> bool:
+    """A paused seller can still stop messages, get their data or delete it."""
+    if turn.pending is None:
+        turn.pending = await get_pending(turn.conn, turn.seller["id"])
+    if turn.pending and turn.pending["kind"] == "delete_confirm":
+        return True
+    r = RulesParser({}).parse(turn.text)
+    return r.type == "settings" and r.settings is not None and r.settings.action in PAUSE_ALLOWED
+
+
+async def _paused(turn: Turn) -> None:
+    await turn.conn.execute("update messages set status='paused' where id=%s", (turn.msg_id,))
+    last = turn.seller["paused_notice_at"]
+    if last is None or clock.now() - last > timedelta(hours=24):
+        await turn.conn.execute("update sellers set paused_notice_at=%s where id=%s", (clock.now(), turn.seller["id"]))
+        await turn.say(C.t("paused"))
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +291,7 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
 async def _voice_english(turn: Turn, audio: bytes | None) -> None:
     """Nothing is stored until the seller confirms what was heard. Kreyòl comes out as nonsense, so a note that
     doesn't read as business is answered with "please speak English" instead of being read back."""
-    if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
+    if isinstance(await _parser_for(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
         await turn.say(C.t("voice_off"))            # today's model budget is spent
         return
     text, cost = await stt.transcribe_english(audio) if audio else (None, 0.0)
@@ -266,7 +299,7 @@ async def _voice_english(turn: Turn, audio: bytes | None) -> None:
         await turn.say(C.t("voice_english"))
         return
     await turn.conn.execute("update messages set transcript=%s where id=%s", (text, turn.msg_id))
-    heard = await (await _parser(turn)).parse(text, await _context(turn))
+    heard = await (await _parser_for(turn)).parse(text, await _context(turn))
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="deepseek-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
     if r is None or r.type == "other" or r.confidence < LOW:
@@ -393,7 +426,7 @@ async def _maybe_sale_during_signup(turn: Turn, kind: str) -> bool:
     r = RulesParser(turn.lex).parse(turn.text)
     if r.type not in ("sale", "return") or r.confidence < HIGH:
         return False
-    outcome = await (await _parser(turn)).parse(turn.text, await _context(turn))
+    outcome = await (await _parser_for(turn)).parse(turn.text, await _context(turn))
     await _log_runs(turn, outcome)
     res = outcome.result or r
     if res.type not in ("sale", "return") or res.confidence < HIGH:
@@ -456,18 +489,6 @@ async def _recent(turn: Turn, n: int, hours: int) -> list[dict]:
     return [{"direction": r["direction"], "body": re.sub(r"https?://\S+", "[link]", r["body"])} for r in reversed(rows)]
 
 
-async def _parser(turn: Turn) -> Any:
-    """The configured parser, or the free rules parser once today's model budget is spent."""
-    budget = get_settings().daily_llm_budget_usd
-    if budget:
-        spent = await fetchval(turn.conn, "select coalesce(sum(cost_usd_estimate), 0) from parse_runs where created_at >= %s",
-                               (clock.now().replace(hour=0, minute=0, second=0, microsecond=0),))
-        if float(spent) >= budget:
-            log.warning("daily model budget of $%s is spent: using the rules parser", budget)
-            return RulesOnlyParser()
-    return get_parser()
-
-
 async def _process_text(turn: Turn, retry: bool = False) -> None:
     text = turn.text
     if not text:
@@ -501,7 +522,7 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
     elif p and quick.type == "prompt_answer" and quick.confidence >= 0.9:
         result = quick
     if result is None:
-        outcome = await (await _parser(turn)).parse(text, await _context(turn))
+        outcome = await (await _parser_for(turn)).parse(text, await _context(turn))
         await _log_runs(turn, outcome)
         result = outcome.result
         if result is None:
@@ -514,6 +535,22 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
                     await turn.say(C.t("processing_later"))
             return
     await _dispatch(turn, result)
+
+
+async def _parser_for(turn: Turn):
+    """The configured parser, or the rules parser when it is switched on (by the admin, or by ops.py past
+    DAILY_SPEND_CAP_USD for all sellers), or this seller is past today's model spend cap (SELLER_DAILY_SPEND_CAP_USD, day in Haiti time)."""
+    p = get_parser()
+    if isinstance(p, RulesOnlyParser):
+        return p
+    if await access.rules_only(turn.conn):
+        return RulesOnlyParser()
+    start, _ = access.day_bounds(access.local_day())
+    spent = await fetchval(turn.conn, """select coalesce(sum(cost_usd_estimate), 0) from parse_runs
+                                         where seller_id=%s and created_at >= %s""", (turn.seller["id"], start))
+    if float(spent) >= get_settings().seller_daily_spend_cap_usd:
+        return RulesOnlyParser()
+    return p
 
 
 async def _dispatch(turn: Turn, r: ParseResult) -> None:
@@ -555,7 +592,7 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
 
 async def _smalltalk(turn: Turn, fallback: str) -> None:
     """A real answer when the parser can write one (DeepSeek), else the fixed text."""
-    chat = getattr(await _parser(turn), "chat", None)
+    chat = getattr(await _parser_for(turn), "chat", None)
     reply = None
     used = await fetchone(turn.conn, """select count(*) as chats, count(*) filter (where output->>'topic' in ('off_topic','harmful')) as refusals
         from parse_runs where seller_id=%s and output->>'topic' is not null and created_at > %s""",
@@ -935,6 +972,10 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
         await turn.say(C.t("settings_currency", currency=C.word(C.CURRENCY_NAMES[cur])))
     elif a == "export":
         await turn.say(C.t("export_link", hours=get_settings().export_link_hours, url=export_url(sid)))
+    elif a == "report":
+        p, anchor = report.period_from_text(r.settings.value_text or turn.text, turn.seller)
+        await turn.say(C.t("report_link", period=report.chat_label(p, anchor, turn.seller),
+                           url=report.report_url(sid, p, anchor), hours=get_settings().export_link_hours))
     elif a == "delete_all":
         await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
     elif a in ("quiet", "keep"):

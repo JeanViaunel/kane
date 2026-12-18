@@ -115,8 +115,9 @@ Rules:
     ("taux du jour", "a konbyen dola a ye jodi a?", "how much is 50 US dollars in gourdes?"). It is not a sale and not a price.
     Use intent "unknown" for other questions about their business.
 14. Settings: summary time ("chanje lè rezime a 8è" -> action summary_time, value_text "8è"), currency,
-    export ("voye done m"), delete_all ("efase tout"), quiet / keep (reply policy), stop / start (messages),
-    training_on / training_off, language (asks for or about the language you answer in: value_text null).
+    export ("voye done m"), report ("RAPÒ", "rapò semèn", "rapò mwa pase", "rapò 15/12": a link to the sales
+    report page; value_text is the seller's words after "rapò"), delete_all ("efase tout"), quiet / keep (reply policy),
+    stop / start (messages), training_on / training_off, language (asks for or about the language you answer in: value_text null).
 15. "ede m" / "help" is type help. Anything that is not about the seller's sales, prices, credit or settings
     (greetings, chit-chat, news, general questions, requests for advice) is type "other". Do not answer it.
 16. Confidence: 0.95 when everything is clear; 0.7 when one part is a guess; below 0.6 when you cannot tell

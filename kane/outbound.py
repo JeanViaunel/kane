@@ -12,6 +12,7 @@ from .config import get_settings
 from .db import fetchall, fetchone, fetchval, transaction
 from . import catalog as C
 from . import channels, sms
+from .access import outbound_held
 
 QUIET_START = time(21, 30)
 QUIET_END = time(6, 30)
@@ -42,8 +43,12 @@ class Outbox:
     async def flush(self) -> None:
         for mid in self.ids:
             await send_queued(mid)
-        for phone, text in self.direct:
-            await channels.send(self.channel or "whatsapp", phone, text, [])
+        if self.direct:
+            async with transaction() as conn:
+                if await outbound_held(conn):
+                    return
+            for phone, text in self.direct:
+                await channels.send(self.channel or "whatsapp", phone, text, [])
 
 
 def in_quiet_hours(local: datetime) -> bool:
@@ -95,6 +100,10 @@ async def send_queued(message_id) -> None:
         row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, s.phone_e164, s.language, s.status as seller_status, s.id as seller_id from messages m
                                       join sellers s on s.id = m.seller_id where m.id = %s for update""", (message_id,))
         if not row or row["status"] != "queued":
+            return
+        if await outbound_held(conn):
+            # The admin switched sending off: the reply is kept, marked 'held', and never sent later.
+            await conn.execute("update messages set status='held' where id=%s", (message_id,))
             return
         if row["channel"] == "whatsapp":
             cost = await _cost_estimate(conn)

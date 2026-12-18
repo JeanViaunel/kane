@@ -148,3 +148,14 @@ async def test_writing_in_another_language_does_not_change_the_replies(db):
     for text in ["sold 2 rice 60", "how much did I make today?", "who owes me?", "help"]:
         for r in await c.send(text):
             _assert_kreyol(r)
+
+
+def test_every_seller_facing_text_has_french():
+    from kane.catalog_fr import FRENCH
+    assert [k for k in catalog.CATALOG if k not in FRENCH] == []
+    for name in ("REPORT", "MONTHS", "WEEKDAYS", "WEEKDAY_SHORT", "CURRENCY_NAMES", "RANGE_NAMES", "TELEGRAM_MENU"):
+        table = getattr(catalog, name)
+        rows = table.values() if isinstance(table, dict) else table
+        for row in rows:
+            row = row[1] if name == "TELEGRAM_MENU" else row
+            assert len(row) == 3, (name, row)

@@ -117,7 +117,7 @@ td,th{{border-bottom:1px solid #ddd;padding:6px;text-align:left;font-size:14px}}
 </head><body>
 <h1>Kaye Kanè: {name}</h1>
 <p>Tout vant ou yo, lis kredi a ak pri ou bay yo. ({len(sales)} liy)</p>
-<p><a class="btn" href="/r/{e(token)}/csv">Telechaje CSV</a></p>
+<p><a class="btn" href="/r/{e(token)}/rapo">Rapò lavant</a> <a class="btn" href="/r/{e(token)}/csv">Telechaje CSV</a></p>
 <h2>Vant</h2><table><tr><th>Dat</th><th>Kalite</th><th>Atik</th><th class="n">Total</th><th>Kliyan</th><th></th></tr>{rows}</table>
 <h2>Kredi</h2><table><tr><th>Kliyan</th><th class="n">Dwe</th></tr>{drows or '<tr><td colspan=2>Pèsonn pa dwe w.</td></tr>'}</table>
 <h2>Pri</h2><table><tr><th>Pwodwi</th><th class="n">Pri</th></tr>{prows or '<tr><td colspan=2>-</td></tr>'}</table>

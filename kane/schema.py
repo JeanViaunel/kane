@@ -17,7 +17,7 @@ INTENTS = ["total_revenue", "sales_count", "top_products", "product_summary", "c
            "reminder_draft", "explain_amount", "exchange_rate", "unknown"]
 RANGES = ["today", "yesterday", "this_week", "last_week", "this_month", "last_month", "last_7_days", "all_time"]
 SETTINGS_ACTIONS = ["summary_time", "currency", "export", "delete_all", "quiet", "keep", "stop", "start",
-                    "training_on", "training_off", "language"]
+                    "training_on", "training_off", "language", "report"]
 
 
 def _nullable(schema: dict) -> dict:

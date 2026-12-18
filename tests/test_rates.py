@@ -126,3 +126,9 @@ def test_button_and_questions():
                  "Jan peye 50 dola", "1 lwil 40 dola"]:
         r = p.parse(text, None)
         assert not (r.question and r.question.intent == "exchange_rate"), text
+
+
+@pytest.mark.db
+async def test_report_button(chat):
+    inb = telegram.parse_update({"message": {"message_id": 1, "chat": {"id": 5, "type": "private"}, "from": {}, "text": "Rapò"}})
+    assert "/rapo?" in await chat.say(inb.text)

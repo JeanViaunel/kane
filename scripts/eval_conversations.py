@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["WHATSAPP_SEND_MODE"] = "log"
 os.environ["ALLOWED_NUMBERS"] = ""
-os.environ["DAILY_LLM_BUDGET_USD"] = "0"
 
 from kane import catalog, conversation  # noqa: E402
 from kane.config import get_settings  # noqa: E402
@@ -76,6 +75,11 @@ CHATS = {
         ("konbyen dola ameriken an ye kounye a?", ["1 US dollar = "], [REFUSED]),
         ("how much is 50 US dollars in gourdes?", ["1 US dollar = ", "6,550"], ["Got it"]),
         ("konbyen m fè jodi a?", ["no sales"], []),
+    ],
+    "the report page": [
+        ("2 diri 60", ["60"], []),
+        ("RAPÒ SEMÈN", ["/rapo?p=week"], []),
+        ("ki kote m ka wè grafik vant mwen yo?", [], [REFUSED]),
     ],
     "what did you mean": [
         ("sa k pi vann semèn sa a", ["no sales"], []),

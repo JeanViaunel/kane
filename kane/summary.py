@@ -50,11 +50,17 @@ def render(seller: dict, p: dict) -> str:
     return "\n".join(lines)
 
 
+async def _days_with_sales(conn, seller: dict) -> int:
+    row = await fetchone(conn, """select count(distinct (occurred_at at time zone %s)::date) as n from sale_events
+                                  where seller_id=%s and status='active'""", (seller["timezone"], seller["id"]))
+    return row["n"]
+
+
 async def run_due(force_seller_id=None) -> list[dict]:
     """Send every summary that is due now. Safe to call every minute: one row per seller per local day."""
     done = []
     async with transaction() as conn:
-        sellers = await fetchall(conn, "select * from sellers where status = 'active'")
+        sellers = await fetchall(conn, "select * from sellers where status = 'active' and access = 'ok'")
     for seller in sellers:
         if force_seller_id is not None and seller["id"] != force_seller_id:
             continue
@@ -81,6 +87,9 @@ async def run_due(force_seller_id=None) -> list[dict]:
             else:
                 status = "sent"
             text = render(seller, payload) if status == "sent" else None
+            if text and seller["report_tip_at"] is None and await _days_with_sales(conn, seller) >= 3:
+                text += "\n\n" + C.t("report_tip")      # once, after the third day with sales
+                await conn.execute("update sellers set report_tip_at=%s where id=%s", (clock.now(), seller["id"]))
             if text:
                 await box.queue(conn, seller, text, kind="summary")
             await conn.execute("""insert into summaries (seller_id, local_date, status, payload, sent_message_id, created_at)
