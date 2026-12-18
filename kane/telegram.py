@@ -40,15 +40,15 @@ def parse_update(update: dict) -> Inbound | None:
                 profile_name=sender.get("first_name"), timestamp=m.get("date"), channel="telegram")
     if "text" in m:
         text = m["text"]
-        parts = text.split(maxsplit=1)
         if text in BUTTONS:
             text = BUTTONS[text]
-        elif parts[:1] == ["/start"] or parts[:1] == [f"/start@{parts[0][7:]}"] and parts[0].startswith("/start@"):
-            # Telegram's Start button. A t.me/<bot>?start=CODE link adds the invite code after it.
-            text = "Bonjou" + (f" {parts[1]}" if len(parts) > 1 else "")
         elif text.startswith("/"):
-            command = text[1:].split(maxsplit=1)[0].split("@")[0].lower() if text[1:].strip() else ""
-            if command in TELEGRAM_MENU:
+            parts = text[1:].split(maxsplit=1)
+            command = parts[0].split("@")[0].lower() if parts else ""
+            if command == "start":
+                # Telegram's Start button. A t.me/<bot>?start=CODE link adds the invite code after it.
+                text = "Bonjou" + (f" {parts[1]}" if len(parts) > 1 else "")
+            elif command in TELEGRAM_MENU:
                 text = TELEGRAM_MENU[command][0]
         return Inbound(kind="text", text=text, **base)
     voice = m.get("voice") or m.get("audio")

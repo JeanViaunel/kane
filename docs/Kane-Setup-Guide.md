@@ -152,7 +152,9 @@ at it, and run `make-env.sh hetzner kane.yourdomain.com`. Everything else in Ste
 3. To see the daily summary, set your summary time a few minutes ahead: write `voye rezime a a 8è` (or whatever time is next).
 4. Run the accuracy check with the real key from a computer with the code:
    `PARSER_MODE=claude ANTHROPIC_API_KEY=... python scripts/eval_parser.py`. Aim for 54 or more of 60 fully right.
-5. Finish with `EFASE TOUT`, `EFASE`, `WI EFASE` to check that deleting works, then sign up again.
+5. Try the seller tools (next section): `m achte 1 sak diri 1600`, answer how many mamit are in a sack,
+   then `benefis jodi a`, `m dwe Madan Jak 500`, `ki moun m dwe`, `m nan yon sol`, `pa gen mache jodi a`, `FÈY PRÈ`.
+6. Finish with `EFASE TOUT`, `EFASE`, `WI EFASE` to check that deleting works, then sign up again.
 
 ## Step 8. Ready for sellers (Wed, Dec 23)
 
@@ -164,6 +166,23 @@ at it, and run `make-env.sh hetzner kane.yourdomain.com`. Everything else in Ste
    it in for them. Numbers in `ALLOWED_NUMBERS` still get in without a code, so you can keep your own there.
 3. **Consent**: whoever signs a seller up explains, in Kreyòl, that Kanè keeps their sales to show them totals,
    that they can get a copy or delete everything anytime, and that the training question is optional.
+
+## The seller tools
+
+Six tools sit on top of the sales notebook. Sellers write them in plain Kreyòl, like the sales. The tables they use
+come with migration `007_seller_tools.sql`, which runs by itself when Kanè starts. `EDE M` lists them.
+
+| Tool | What the seller writes | What Kanè does |
+|---|---|---|
+| Profit per sack | `m achte 1 sak diri 1600`, then `benefis jodi a` / `benefis semèn sa` | Saves the purchase, asks once how many mamit (or pieces) are in a sack, then gives profit and margin. Sales whose cost it doesn't know are named, not guessed. `anile dènye acha a` cancels a purchase. |
+| Price memory | the next `m achte 1 sak diri 2000`, or `konbyen m te achte diri` | Says the price went up or down and by how much since the last sack, the cost per mamit, and the sale price that keeps the same margin (if she told Kanè her price, like `pri diri a se 50`). |
+| Supplier debts | `m achte ... m bay 1000 nan men Madan Jak`, `m dwe Madan Jak 500`, `m bay Madan Jak 300`, `m fin peye Madan Jak`, `ki moun m dwe` | Keeps what she owes each supplier, with part payments and money paid ahead. Customers can now pay part of a total too: `Jan peye 500 sou 1000`. |
+| Sòl | `m nan yon sòl 250 chak jou 20 moun nimewo 5` (or `m nan yon sòl` and answer 4 questions), `m peye sòl`, `m touche sòl`, `sòl mwen` | Tracks rounds paid and behind, and her turn date and payout. At 07:00 Haiti time on a round day she gets one reminder (not the day she set it up, not after STOP, not in quiet hours or outside the WhatsApp 24-hour window). The evening summary says when tomorrow is a sòl day. |
+| Loan record page | `FÈY PRÈ`, then `WI`; `FÈMEN FÈY PRÈ` | After she agrees, a link valid 30 days to a page she can show a microlender: sales, market days, average per market day, stock bought, estimated profit, credit given and repaid, suppliers and sòl paid, month by month for 3 months and this month. No customer or supplier names, no phone number. The page says the figures are hers and not audited, and warns when there are fewer than 14 days of records. Only a hash of the link is stored; a new page or FÈMEN closes the old link. |
+| Market-closed days | `pa gen mache jodi a`, `mache pa t fèt yè paske lapli`, `mache a te fèt yè` | Marks the day closed. Closed days are left out of the averages, shown as closed on the report chart, and the evening summary doesn't compare a closed day with the day before. |
+
+The report page (RAPÒ) gains a profit card once she logs purchases, a card for what she owes suppliers, and her sòl
+with one dot per round. The new replies need the same native-speaker check as the rest (Step 8).
 
 ## Step 9. Watching the pilot (Dec 24, 2026 – Jan 6, 2027)
 

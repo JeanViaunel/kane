@@ -114,7 +114,7 @@ async def test_every_menu_command_does_what_it_says(db, env, sent):
     assert "100 gourdes" in await tap("/total") and "100 gourdes" in await tap("/semen@KaneBot")
     assert "Jan" in await tap("/kredi")
     assert "/r/" in await tap("/done")
-    assert await tap("/ed") == catalog.t("help")
+    assert await tap("/ed") == catalog.t("help") + "\n" + catalog.t("help_tools")
     await tap("/anile")
     assert await qval("select count(*) from sale_events where status = 'voided'") == 1
     assert telegram.parse_update(update("/")).text == "/"

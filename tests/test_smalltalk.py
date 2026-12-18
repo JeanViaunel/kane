@@ -93,17 +93,14 @@ async def test_distress_gets_the_caring_text(chat):
 
 
 @pytest.mark.db
-async def test_spend_cap_means_no_model_but_sales_still_work(chat):
-    from kane import access
-    from kane.db import transaction
+async def test_budget_spent_means_no_model_but_sales_still_work(chat, monkeypatch):
+    monkeypatch.setenv("DAILY_LLM_BUDGET_USD", "0.02")
+    reset_settings()
     fake = FakeParser("Hello!", "greeting")
     parser.set_parser(fake)
-    await chat.send("hi")
-    async with transaction() as c:             # what ops.py does past DAILY_SPEND_CAP_USD
-        await access.set_setting(c, "rules_only", {"on": True, "by": "auto"}, "system")
-    for _ in range(3):
+    for _ in range(4):
         await chat.send("hi")
-    assert fake.calls == 1
+    assert fake.calls == 2
     assert "Got it ✓" in await chat.say("2 diri 60")
 
 

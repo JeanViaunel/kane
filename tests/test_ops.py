@@ -323,3 +323,4 @@ async def test_admin_actions_need_the_form_token(chat, sent):
         assert await qval("select count(*) from audit_log where actor='admin'") >= 4   # sign-in, code, 2 settings, pause
     finally:
         await client.aclose()
+

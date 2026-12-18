@@ -27,8 +27,7 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
   a short model-written reply in the seller's chosen language.
 - **Guardrails**: off-topic, harmful, privacy and distress messages get a fixed text. Model replies with invented numbers,
   links, code or "I saved it" are dropped. Chat stops for the day after 5 refusals or 30 replies; messages over
-  `MAX_MESSAGE_CHARS` are refused; past `DAILY_SPEND_CAP_USD` (all sellers) or
-  `SELLER_DAILY_SPEND_CAP_USD` (one seller) the rules parser takes over until midnight in Haiti. Test them after any prompt or
+  `MAX_MESSAGE_CHARS` are refused; past `DAILY_LLM_BUDGET_USD` the rules parser takes over. Test them after any prompt or
   model change: `python scripts/eval_guardrails.py --runs 3`.
 - **The dollar rate** comes from the central bank (BRH) page every 3 hours, then ExchangeRate-API, then currency-api
   (`kane/rates.py`). A sale keeps the gourdes it was saved with.

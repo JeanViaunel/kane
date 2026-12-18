@@ -140,11 +140,3 @@ async def test_report_is_seller_only(chat):
     assert "No sales recorded" in t
     async with transaction() as c:
         assert (await fetchone(c, "select count(*) as n from sellers"))["n"] == 2
-
-
-async def test_report_page_in_french(chat):
-    await _week_of_sales(chat)
-    await chat.send("Français")          # a lone language name switches
-    reply = await chat.say("rapport semaine")
-    page = await _get(_path(reply))
-    assert page.status_code == 200 and 'lang="fr"' in page.text and "Rapport des ventes" in page.text

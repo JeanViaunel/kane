@@ -20,7 +20,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import access, channels, clock, ledger, questions, rates, smalltalk, stt, whatsapp
+from . import access, channels, clock, ledger, questions, rates, report, smalltalk, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, export_url
@@ -29,7 +29,6 @@ from .outbound import Outbox
 from .parser import ParseContext, ParseOutcome, RulesOnlyParser, RunInfo, get_parser
 from .rules_parser import NO, SKIP, YES, RulesParser, _prep, language_request
 from .schema import PromptAnswer, Item, ParseResult, Question, Sale
-from . import report
 
 log = logging.getLogger("kane.conversation")
 
@@ -39,7 +38,8 @@ SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
                  "language": 1, "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25,
-                 "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14}
+                 "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
+                 **tools_flow.PENDING_KINDS}
 
 
 @dataclass
@@ -291,7 +291,7 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
 async def _voice_english(turn: Turn, audio: bytes | None) -> None:
     """Nothing is stored until the seller confirms what was heard. Kreyòl comes out as nonsense, so a note that
     doesn't read as business is answered with "please speak English" instead of being read back."""
-    if isinstance(await _parser_for(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
+    if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
         await turn.say(C.t("voice_off"))            # today's model budget is spent
         return
     text, cost = await stt.transcribe_english(audio) if audio else (None, 0.0)
@@ -299,7 +299,7 @@ async def _voice_english(turn: Turn, audio: bytes | None) -> None:
         await turn.say(C.t("voice_english"))
         return
     await turn.conn.execute("update messages set transcript=%s where id=%s", (text, turn.msg_id))
-    heard = await (await _parser_for(turn)).parse(text, await _context(turn))
+    heard = await (await _parser(turn)).parse(text, await _context(turn))
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="deepseek-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
     if r is None or r.type == "other" or r.confidence < LOW:
@@ -426,7 +426,7 @@ async def _maybe_sale_during_signup(turn: Turn, kind: str) -> bool:
     r = RulesParser(turn.lex).parse(turn.text)
     if r.type not in ("sale", "return") or r.confidence < HIGH:
         return False
-    outcome = await (await _parser_for(turn)).parse(turn.text, await _context(turn))
+    outcome = await (await _parser(turn)).parse(turn.text, await _context(turn))
     await _log_runs(turn, outcome)
     res = outcome.result or r
     if res.type not in ("sale", "return") or res.confidence < HIGH:
@@ -489,6 +489,29 @@ async def _recent(turn: Turn, n: int, hours: int) -> list[dict]:
     return [{"direction": r["direction"], "body": re.sub(r"https?://\S+", "[link]", r["body"])} for r in reversed(rows)]
 
 
+async def _parser(turn: Turn) -> Any:
+    """The configured parser, or the free rules parser when the admin switched it on, this seller is past
+    today's model spend cap (SELLER_DAILY_SPEND_CAP_USD), or today's model budget for everyone is spent
+    (DAILY_LLM_BUDGET_USD). Days are counted in Haiti time."""
+    p = get_parser()
+    if isinstance(p, RulesOnlyParser):
+        return p
+    if await access.rules_only(turn.conn):
+        return RulesOnlyParser()
+    start, _ = access.day_bounds(access.local_day())
+    spent = await fetchval(turn.conn, """select coalesce(sum(cost_usd_estimate), 0) from parse_runs
+                                         where seller_id=%s and created_at >= %s""", (turn.seller["id"], start))
+    if float(spent) >= get_settings().seller_daily_spend_cap_usd:
+        return RulesOnlyParser()
+    budget = get_settings().daily_llm_budget_usd
+    if budget:
+        total = await fetchval(turn.conn, "select coalesce(sum(cost_usd_estimate), 0) from parse_runs where created_at >= %s", (start,))
+        if float(total) >= budget:
+            log.warning("daily model budget of $%s is spent: using the rules parser", budget)
+            return RulesOnlyParser()
+    return p
+
+
 async def _process_text(turn: Turn, retry: bool = False) -> None:
     text = turn.text
     if not text:
@@ -505,6 +528,9 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
         if m:
             await _answer_credit_amount(turn, float(m.group(1).replace(",", ".")), m.group(2).strip() or None)
             return
+    # Answers to the seller tools' follow-up questions (conversion, supplier, sòl setup, loan page).
+    if p and p["kind"] in tools_flow.PENDING_KINDS and await tools_flow.handle_pending(turn):
+        return
     if not p and _yes(text) and not text.strip().isdigit():
         last = await _recent(turn, 1, 12)
         if last and last[0]["direction"] == "outbound" and not last[0]["body"].rstrip().endswith("?"):
@@ -522,7 +548,7 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
     elif p and quick.type == "prompt_answer" and quick.confidence >= 0.9:
         result = quick
     if result is None:
-        outcome = await (await _parser_for(turn)).parse(text, await _context(turn))
+        outcome = await (await _parser(turn)).parse(text, await _context(turn))
         await _log_runs(turn, outcome)
         result = outcome.result
         if result is None:
@@ -536,21 +562,6 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
             return
     await _dispatch(turn, result)
 
-
-async def _parser_for(turn: Turn):
-    """The configured parser, or the rules parser when it is switched on (by the admin, or by ops.py past
-    DAILY_SPEND_CAP_USD for all sellers), or this seller is past today's model spend cap (SELLER_DAILY_SPEND_CAP_USD, day in Haiti time)."""
-    p = get_parser()
-    if isinstance(p, RulesOnlyParser):
-        return p
-    if await access.rules_only(turn.conn):
-        return RulesOnlyParser()
-    start, _ = access.day_bounds(access.local_day())
-    spent = await fetchval(turn.conn, """select coalesce(sum(cost_usd_estimate), 0) from parse_runs
-                                         where seller_id=%s and created_at >= %s""", (turn.seller["id"], start))
-    if float(spent) >= get_settings().seller_daily_spend_cap_usd:
-        return RulesOnlyParser()
-    return p
 
 
 async def _dispatch(turn: Turn, r: ParseResult) -> None:
@@ -580,19 +591,27 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
         await turn.say(C.t("price_saved", items=", ".join(saved)) if saved else C.t("rephrase"))
     elif r.type == "debt_payment" and r.debt_payment:
         await _payment(turn, r)
+    elif r.type == "purchase":
+        await tools_flow.handle_purchase(turn, r)
+    elif r.type == "supplier" and r.supplier:
+        await tools_flow.handle_supplier(turn, r)
+    elif r.type == "sol" and r.sol:
+        await tools_flow.handle_sol(turn, r)
+    elif r.type == "market" and r.market:
+        await tools_flow.handle_market(turn, r)
     elif r.type == "question" and r.question:
         await _question(turn, r.question)
     elif r.type == "settings" and r.settings:
         await _settings(turn, r)
     elif r.type == "help":
-        await turn.say(C.t("help"))
+        await turn.say(C.t("help") + "\n" + C.t("help_tools"))
     else:
         await _smalltalk(turn, "other_reply")
 
 
 async def _smalltalk(turn: Turn, fallback: str) -> None:
     """A real answer when the parser can write one (DeepSeek), else the fixed text."""
-    chat = getattr(await _parser_for(turn), "chat", None)
+    chat = getattr(await _parser(turn), "chat", None)
     reply = None
     used = await fetchone(turn.conn, """select count(*) as chats, count(*) filter (where output->>'topic' in ('off_topic','harmful')) as refusals
         from parse_runs where seller_id=%s and output->>'topic' is not null and created_at > %s""",
@@ -798,6 +817,13 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
         return
     if kind.startswith("signup_"):
         return
+    if kind == "loan_consent":
+        await clear_pending(turn)
+        if a == "yes":
+            await tools_flow._make_loan_page(turn)
+        else:
+            await turn.say(C.t("loan_declined"))
+        return
     await clear_pending(turn)
     await turn.say(C.t("clarify_ok"))
 
@@ -897,6 +923,11 @@ async def _payment(turn: Turn, r: ParseResult) -> None:
         return
     cur, _ = resolve_currency(dp.currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
     htg = to_htg(dp.amount, cur, rates.usd_htg())
+    if dp.of_total:
+        # "Jak peye 500 sou 2000": a part payment of a 2000 debt. Record the debt first if the notebook has less.
+        total = to_htg(dp.of_total, cur, rates.usd_htg())
+        if bal < total:
+            await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "adjustment", total - max(bal, 0), turn.msg_id)
     await ledger.add_debt(turn.conn, turn.seller["id"], cust["id"], "payment", -htg, turn.msg_id)
     new = await ledger.balance(turn.conn, cust["id"])
     amt = ledger.fmt_amount(htg, turn.seller)
@@ -912,9 +943,12 @@ async def _payment(turn: Turn, r: ParseResult) -> None:
 # Questions (§12)
 
 async def _question(turn: Turn, q: Question) -> None:
-    explained = await questions.explain(turn.conn, turn.seller, turn.text) if q.intent == "explain_amount" else None
-    if q.intent == "exchange_rate":
+    if q.intent in tools_flow.INTENTS:
+        explained = await tools_flow.answer(turn.conn, turn.seller, q)
+    elif q.intent == "exchange_rate":
         explained = rates.answer(turn.text)
+    else:
+        explained = await questions.explain(turn.conn, turn.seller, turn.text) if q.intent == "explain_amount" else None
     if q.intent == "explain_amount" and explained is None:      # not one sale's amount: show the sales behind it
         q = q.model_copy(update={"intent": "recent_sales"})
     text, result = explained or await questions.answer(turn.conn, turn.seller, q)
@@ -978,6 +1012,12 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
                            url=report.report_url(sid, p, anchor), hours=get_settings().export_link_hours))
     elif a == "delete_all":
         await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
+    elif a == "loan_page":
+        await tools_flow.ask_loan_page(turn)
+    elif a == "loan_page_off":
+        await tools_flow.loan_page_off(turn)
+    elif a == "void_purchase":
+        await tools_flow.void_last_purchase(turn)
     elif a in ("quiet", "keep"):
         quiet = a == "quiet" and get_settings().quiet_offer_enabled
         await conn.execute("update sellers set reply_policy=%s where id=%s", ("quiet" if quiet else "confirm", sid))

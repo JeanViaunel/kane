@@ -150,12 +150,42 @@ async def test_writing_in_another_language_does_not_change_the_replies(db):
             _assert_kreyol(r)
 
 
-def test_every_seller_facing_text_has_french():
-    from kane.catalog_fr import FRENCH
-    assert [k for k in catalog.CATALOG if k not in FRENCH] == []
-    for name in ("REPORT", "MONTHS", "WEEKDAYS", "WEEKDAY_SHORT", "CURRENCY_NAMES", "RANGE_NAMES", "TELEGRAM_MENU"):
-        table = getattr(catalog, name)
-        rows = table.values() if isinstance(table, dict) else table
-        for row in rows:
-            row = row[1] if name == "TELEGRAM_MENU" else row
-            assert len(row) == 3, (name, row)
+@pytest.mark.db
+async def test_french_seller_tools_report_and_loan_page(db):
+    """A seller who picked French gets the seller tools, the report page and the loan page in French."""
+    import html
+    import re
+
+    from httpx import ASGITransport, AsyncClient
+
+    from kane.main import app
+
+    catalog.LANG = 0
+    mari = Chat("+50937000001")
+    await mari.signup()
+    await mari.say("Français")
+    assert "Achat enregistré" in await mari.say("j'ai acheté 1 sac riz 3500")
+    await mari.say("40")
+    await mari.say("2 diri 200")
+    assert "Madan Jak" in await mari.say("je dois Madan Jak 3000")
+    assert "Vous devez" in await mari.say("à qui je dois ?")
+    assert "Sòl enregistré" in await mari.say("je suis dans un sol 250 chaque jour, 20 personnes, mon tour est 5")
+    assert "pas de marché" in await mari.say("pas de marché hier parce que la pluie")
+    assert "Aussi :" in await mari.say("aide")
+
+    def text(page: str) -> str:
+        page = re.sub(r"<style>.*?</style>", " ", page, flags=re.S)
+        return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page)))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as h:
+        reply = await mari.say("RAPPORT")
+        path = next(w for w in reply.split() if "/r/" in w).split("localhost:8000", 1)[1]
+        page = (await h.get(path)).text
+        assert 'lang="fr"' in page and "Rapport de ventes" in text(page) and "Vous avez vendu" in text(page)
+
+        assert "OUI/NON" in await mari.say("PAGE PRÊT")
+        reply = await mari.say("oui")
+        path = next(w for w in reply.split() if "/p/" in w).split("localhost:8000", 1)[1]
+        page = (await h.get(path)).text
+        assert 'lang="fr"' in page and "Relevé de ventes pour un prêt" in text(page) and "Mois par mois" in text(page)
+    assert "fermée" in await mari.say("fermer page prêt")

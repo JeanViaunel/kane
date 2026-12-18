@@ -30,7 +30,7 @@ from .schema import INTENTS, MESSAGE_TYPES, PARSE_SCHEMA, ParseResult
 
 log = logging.getLogger("kane.parser")
 
-PROMPT_VERSION = "p7-2026-12-18"
+PROMPT_VERSION = "p8-2026-12-18"
 
 # USD per million tokens (Dec 2026 list prices; Haiku prices are for prompts up to 100K tokens).
 PRICES = {
@@ -130,6 +130,23 @@ Rules:
     another range, "e Jan?" asks the same about Jan, "cancel it" means the last sale, "7860 lan" after a question about that
     number is the same question again. A missing product may come from the chat ("2 more, 60"), but never take an amount from
     it and never extract again a sale that is already there. "yes", "ok" or "thanks" after something was recorded is "other".
+20. Stock the seller BOUGHT to resell ("m achte 1 sak diri 3500", "bought 2 gallons of oil 1200") is type
+    "purchase": items, total_amount (what she paid for it), supplier_raw ("nan men Madan Jak", "kay Jo", "from X"),
+    on_credit true when she did not pay it all, paid_now for the part she paid ("m bay 4000"). "X achte" with
+    another person as subject is that customer buying from the seller (a sale), not a purchase.
+21. Money the seller herself owes a supplier is type "supplier": "m dwe Madan Jak 3000" -> action debt;
+    "m peye Madan Jak 2000" / "m bay Madan Jak 2000 sou 5000" -> action payment (of_total 5000);
+    "m fin peye Madan Jak" -> action clear. "Jan bay 100 sou 300" (a customer paid 100 of a 300 debt) is
+    debt_payment with amount 100 and of_total 300.
+22. Sòl (sol, rotating savings group) is type "sol": joining or describing one ("m nan yon sòl 500 goud chak
+    semèn, 10 moun, m se nimewo 4") -> setup with amount 500, frequency week, hands 10, my_turn 4; "m peye sòl"
+    -> pay; "m touche sòl mwen" -> receive; "sòl mwen" / "konbyen m peye nan sòl" -> status; "sòl la fini" -> stop.
+23. A day the market did not take place ("mache pa t fèt jodi a", "mache a fèmen yè paske lapli", "pa t gen
+    mache") is type "market" action closed; "mache a te fèt" undoes it (action open).
+24. Questions: profit ("konbyen benefis m fè", "pwofi semèn sa a"), who_i_owe ("ki moun m dwe", "who do I owe"),
+    supplier_balance ("konbyen m dwe Madan Jak": supplier in customer_raw), cost_lookup ("konbyen m te achte
+    diri", "what did I pay for rice": product_raw). Settings: loan_page ("FÈY PRÈ", "paj pou bank lan": a page of
+    her records she can show a lender), loan_page_off ("FÈMEN FÈY PRÈ"), void_purchase ("anile dènye acha a").
 
 Seeded products (canonical: aliases):
 {lexicon}
@@ -153,6 +170,17 @@ Examples (message -> key fields):
 "500 goud" -> sale with no items, total_amount 500
 "3 plat diri kole ak poul 750" -> sale, one item: "diri kole ak poul" x3 unit plat, total_amount 750
 "2 100 diri" -> sale, confidence 0.5 (which number is the quantity?), clarification_needed set
+"m achte 1 sak diri 3500" -> purchase, diri x1 unit sak, total_amount 3500
+"m achte 2 sak diri 7000 nan men Madan Jak, m bay 4000" -> purchase, diri x2 sak, total 7000, supplier "Madan Jak", on_credit true, paid_now 4000
+"m dwe Madan Jak 3000" -> supplier debt, supplier_raw "Madan Jak", amount 3000
+"m peye Madan Jak 2000" -> supplier payment, amount 2000
+"Jan bay 100 sou 300" -> debt_payment, customer_raw "Jan", amount 100, of_total 300
+"m nan yon sol 500 chak semen, 10 moun, m se nimewo 4" -> sol setup, amount 500, frequency week, hands 10, my_turn 4
+"m peye sol" -> sol pay, amount null
+"mache pa t fet jodi a paske lapli" -> market closed, day_hint "jodi a", reason "lapli"
+"konbyen benefis m fe semen sa a" -> question profit, range this_week
+"ki moun m dwe" -> question who_i_owe
+"FEY PRE" -> settings loan_page
 """
 
 
@@ -211,6 +239,32 @@ def post_validate(result: ParseResult, text: str) -> ParseResult:
     result.price_statement = [p for p in result.price_statement if ok(p.price)]
     if result.debt_payment and not ok(result.debt_payment.amount):
         result.debt_payment.amount, dropped = None, True
+    if result.debt_payment and not ok(result.debt_payment.of_total):
+        result.debt_payment.of_total = None
+    if result.purchase:
+        pu = result.purchase
+        if not ok(pu.total_amount):
+            pu.total_amount, dropped = None, True
+        if not ok(pu.paid_now):
+            pu.paid_now, dropped = None, True
+        for it in pu.items:
+            if not ok(it.line_amount):
+                it.line_amount, dropped = None, True
+    if result.supplier:
+        if not ok(result.supplier.amount):
+            result.supplier.amount, dropped = None, True
+        if not ok(result.supplier.of_total):
+            result.supplier.of_total = None
+    if result.sol:
+        so = result.sol
+        if not ok(so.amount):
+            so.amount, dropped = None, True
+        if so.hands is not None and (not ok(float(so.hands)) or not 2 <= so.hands <= 100):
+            so.hands = None
+        if so.my_turn is not None and (not ok(float(so.my_turn)) or so.my_turn < 1):
+            so.my_turn = None
+    if result.type == "purchase" and (result.purchase is None or not (result.purchase.items or result.purchase.total_amount)):
+        result.confidence = min(result.confidence, 0.5)
     if result.correction and not ok(result.correction.new_total):
         result.correction.new_total, dropped = None, True
     if result.type in ("sale", "return", "debt") and not any(s.items or s.total_amount for s in result.sales):

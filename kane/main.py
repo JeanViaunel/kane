@@ -8,8 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import admin, clock, conversation, export, ops, outbound, rates, report, sms, stt, summary, telegram, testpage, whatsapp
-from . import catalog as C
+from . import admin, clock, conversation, export, loanpage, ops, outbound, rates, report, sms, stt, summary, telegram, testpage, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
@@ -31,6 +30,7 @@ async def scheduler_tick() -> dict:
             out = {"summaries": await summary.run_due(),
                    "retried": await conversation.retry_pending_parses(),
                    "resent": await outbound.resend_failed_queued(),
+                   "sol_reminders": await tools_flow.sol_reminders(),
                    "ops": await ops.tick()}
             async with transaction() as c2:
                 await c2.execute("delete from pending_prompts where expires_at < now()")
@@ -133,7 +133,6 @@ async def data_page(token: str):
         seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
         if not seller:
             return _link_gone()
-        C.use(seller["language"])
         page = await export.page_html(conn, seller, token)
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
@@ -147,11 +146,20 @@ async def report_page(token: str, p: str | None = None, d: str | None = None):
         seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
         if not seller:
             return _link_gone()
-        C.use(seller["language"])
         page = await report.render(conn, seller, token, p, d)
         await conn.execute("insert into report_views (seller_id, period, created_at) values (%s, %s, %s)",
                            (sid, (p or "day")[:10], clock.now()))
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/p/{token}", response_class=HTMLResponse)
+async def loan_page(token: str):
+    async with transaction() as conn:
+        page = await loanpage.render(conn, token)
+    if page is None:
+        return HTMLResponse(loanpage.gone_html(), status_code=404, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                                       "X-Robots-Tag": "noindex"})
 
 
 @app.get("/r/{token}/csv")

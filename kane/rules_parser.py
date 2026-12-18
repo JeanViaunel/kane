@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from . import tools_parser
 from .normalize import (HALF, SPELLING, UNIT_WORDS, currency_of, norm_word, words_to_digits)
 from .schema import (Correction, DebtPayment, Item, ParseResult, PriceStatement, PromptAnswer, Question, Sale,
                      Settings)
@@ -124,6 +125,7 @@ class RulesParser:
         r = (self._prompt_answer(raw_norm, d, pending_kind)
              or self._help(raw_norm)
              or self._settings(raw_norm, d)
+             or tools_parser.detect(raw_norm, d, self._sale)
              or self._question(raw_norm, d)
              or self._void(raw_norm, d)
              or self._correction(raw_norm, d)
@@ -268,14 +270,16 @@ class RulesParser:
         return None
 
     def _payment(self, n: str, d: str) -> ParseResult | None:
-        m = re.search(r"^([a-z][a-z' ]{0,30}?) (?:peye|paid|paye|pay)(?: m| mwen| me)? (\d+(?:\.\d+)?|tout|all|everything)(?: (goud|g|dola|\$|us|usd|htg))?\b", d)
-        if m:
+        m = re.search(r"^([a-z][a-z' ]{0,30}?) (?:peye|paid|paye|pay|bay|remet)(?: m| mwen| me)? (\d+(?:\.\d+)?|tout|all|everything)(?: (goud|g|dola|\$|us|usd|htg))?"
+                      r"(?: (?:sou|of|on) (\d+(?:\.\d+)?)(?: (?:goud|g|dola|\$|us|usd|htg))?)?\b", d)
+        if m and m.group(1).strip() not in ("m", "mwen", "i", "j", "nou"):
             amt = m.group(2)
             if amt in ("tout", "all", "everything"):
                 return ParseResult(type="debt_payment", confidence=0.9,
                                    debt_payment=DebtPayment(customer_raw=m.group(1).strip(), clears_all=True))
             return ParseResult(type="debt_payment", confidence=0.92,
-                               debt_payment=DebtPayment(customer_raw=m.group(1).strip(), amount=float(amt), currency_raw=m.group(3)))
+                               debt_payment=DebtPayment(customer_raw=m.group(1).strip(), amount=float(amt), currency_raw=m.group(3),
+                                                        of_total=float(m.group(4)) if m.group(4) else None))
         m = re.search(r"^([a-z][a-z' ]{0,30}?) (?:pa dwe m anyen anko|pa dwe m anyen|pa dwe anyen|doesn't owe me anything|owes me nothing|owes nothing)", n)
         if m:
             return ParseResult(type="debt_payment", confidence=0.9,

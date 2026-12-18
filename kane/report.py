@@ -14,9 +14,13 @@ Layout, top to bottom (the order a seller reads it in):
   4. Chart: sales per hour (day) or per day (week, month), with the average and the best bar named.
   5. Best sellers: top products by amount, with their share of the total.
   6. Day only: every sale of the day. Week and month: a day-by-day table under the chart.
-  7. Credit: who owes money now.
-  8. To check: returns, cancelled, unpriced and flagged sales, only when there are some.
-  9. Footnote: these are sales, not profit.
+  7. Profit, when the seller has logged purchases: profit on the sales that have a cost.
+  8. Credit: who owes money now, and who she owes (suppliers).
+  9. Sòl: her savings circle, one dot per round.
+ 10. To check: returns, cancelled, unpriced and flagged sales, only when there are some.
+ 11. Footnote: sales, not profit (or how profit is worked out, once there are purchases).
+
+Days the seller marked "no market" are left out of the averages and shown as closed in the chart.
 """
 from __future__ import annotations
 
@@ -26,7 +30,8 @@ from datetime import date, datetime, time, timedelta
 from urllib.parse import quote
 
 from . import catalog as C
-from . import clock
+from . import clock, market, stock, suppliers
+from . import sol as solmod
 from .config import get_settings
 from .db import fetchall, fetchone
 from .ledger import debtors, fmt_amount, item_text, tz_of
@@ -317,7 +322,14 @@ async def build(conn, seller: dict, p: str, anchor: date) -> dict:
     prev = await figures(conn, seller, p_start, p_end)
 
     buckets = _buckets(p, start_d, end_d, cur["events"], seller)
-    elapsed_days = max(1, (min(now.date(), end_d - timedelta(days=1)) - start_d).days + 1)
+    closed = await market.closed_between(conn, seller["id"], start_d, end_d)
+    for b in buckets:
+        if p != "day" and b["key"] in closed:
+            b["closed"] = True
+            b["reason"] = closed[b["key"]]
+    last_day = min(now.date(), end_d - timedelta(days=1))
+    closed_elapsed = sum(1 for d in closed if d <= last_day)
+    elapsed_days = max(1, (last_day - start_d).days + 1 - closed_elapsed)
     if p != "day":
         if in_progress:
             buckets_shown = [b for b in buckets if b["key"] <= now.date()]
@@ -329,7 +341,13 @@ async def build(conn, seller: dict, p: str, anchor: date) -> dict:
     best = max(buckets, key=lambda b: b["amount"]) if buckets and max(b["amount"] for b in buckets) > 0 else None
 
     debts = await debtors(conn, seller["id"])
+    prof = await stock.profit(conn, seller, start, end)
+    owe = await suppliers.owed(conn, seller["id"])
+    s = await solmod.active(conn, seller["id"])
+    sol_st = await solmod.status(conn, seller, s) if s else None
     return {
+        "closed": closed, "closed_elapsed": closed_elapsed, "profit": prof, "owe": owe,
+        "owe_total": sum(o["balance"] for o in owe), "sol": sol_st,
         "p": p, "anchor": anchor, "start": start_d, "end": end_d, "in_progress": in_progress,
         "is_future": start > now, "now": now,
         "cur": cur, "prev": prev, "prev_anchor": prev_anchor,
@@ -474,7 +492,7 @@ def _chart(data: dict, seller: dict) -> str:
     slot = (W - left) / n
     bw = max(3.0, min(28.0, slot * 0.66))
     plot_h = H - top - bottom
-    shown = [b for b in buckets if visible_until is None or b["key"] <= visible_until]
+    shown = [b for b in buckets if (visible_until is None or b["key"] <= visible_until) and not b.get("closed")]
     avg = (sum(b["amount"] for b in shown) / len(shown)) if shown else 0
     best = data["best"]
     parts = [f'<line class="base" x1="0" y1="{H - bottom}" x2="{W}" y2="{H - bottom}"/>']
@@ -484,6 +502,10 @@ def _chart(data: dict, seller: dict) -> str:
         h = 0 if b["amount"] <= 0 else max(2.0, b["amount"] / vmax * plot_h)
         y = H - bottom - h
         tip = f'{b["title"]}: {fmt_amount(b["amount"], seller)} · {b["n"]} {C.word(C.REPORT["sales_word"])}'
+        if b.get("closed"):
+            tip = f'{b["title"]}: {C.word(C.REPORT["closed_tag"])}' + (f' ({b["reason"]})' if b.get("reason") else "")
+            parts.append(f'<text x="{x + bw / 2:.1f}" y="{H - bottom - 4}" text-anchor="middle" '
+                         f'style="fill:var(--ink3);font-size:10px">✕</text>')
         if h:
             r = min(4.0, bw / 2, h)
             cls = "bar"
@@ -509,6 +531,9 @@ def _chart(data: dict, seller: dict) -> str:
     title = L("chart_hour" if data["p"] == "day" else "chart_day")
     aria = L("chart_aria", best=(best["title"] if best else "-"), amount=fmt_amount(best["amount"], seller) if best else "-")
     legend = f'<p class="note" style="text-align:left;margin:6px 0 0">┄ {L("avg_line")}</p>' if show_avg else ""
+    if data.get("closed_elapsed") and data["p"] != "day":
+        legend += (f'<p class="note" style="text-align:left;margin:4px 0 0">✕ {L("closed_tag")} · '
+                   f'{L("closed_note", n=data["closed_elapsed"])}</p>')
     return (f'<section class="card chart"><h3>{title}</h3>'
             f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{aria}">{"".join(parts)}</svg>{legend}')
 
@@ -573,7 +598,9 @@ def _day_table(data: dict, seller: dict) -> str:
     rows = [b for b in data["buckets"] if not data["in_progress"] or b["key"] <= data["now"].date()]
     if not rows:
         return ""
-    body = "".join(f'<tr><td>{_e(b["title"])}</td><td class="r">{b["n"]}</td><td class="r">{_amt(b["amount"], seller)}</td></tr>'
+    def tag(b):
+        return f' <span class="tag rt">{L("closed_tag")}</span>' if b.get("closed") else ""
+    body = "".join(f'<tr><td>{_e(b["title"])}{tag(b)}</td><td class="r">{b["n"]}</td><td class="r">{_amt(b["amount"], seller)}</td></tr>'
                    for b in rows)
     return (f'<details><summary>{L("day_by_day")}</summary><table><thead><tr><th>{L("col_day")}</th>'
             f'<th class="r">{L("col_sales")}</th><th class="r">{L("col_amount")}</th></tr></thead><tbody>{body}</tbody></table></details>')
@@ -590,6 +617,76 @@ def _debts(data: dict, seller: dict) -> str:
     return (f'<section class="card"><h3>{L("owed_now")}</h3>'
             f'<p style="margin:0 0 8px"><b style="font-size:20px">{_amt(data["debt_total"], seller)}</b> '
             f'<span style="color:var(--ink2)">· {L("debt_people", n=len(debts))}</span></p>{rows}{more}</section>')
+
+
+def _profit(data: dict, seller: dict) -> str:
+    pr = data.get("profit")
+    if not pr or not pr["has_costs"] or (pr["covered_n"] == 0 and pr["uncovered_n"] == 0):
+        return ""
+    out = [f'<section class="card"><h3>{L("profit_title")}</h3>']
+    if pr["covered_n"] == 0:
+        out.append(f'<p class="empty">{L("profit_none_period")}</p>')
+    else:
+        loss = pr["profit"] < 0
+        color = "var(--down)" if loss else "var(--up)"
+        out.append(f'<p class="lbl" style="margin:0;color:var(--ink2)">{L("profit_loss_big" if loss else "profit_big")}</p>'
+                   f'<p style="font-size:30px;font-weight:750;margin:2px 0 6px;color:{color};font-variant-numeric:tabular-nums">'
+                   f'{_num(abs(pr["profit"]))}<small style="font-size:15px;color:var(--ink2);margin-left:6px">{_unit()}</small></p>')
+        if pr["margin"] is not None and not loss:
+            out.append(f'<span class="chip same">{L("profit_margin", pct=pr["margin"])}</span>')
+        out.append(f'<div class="tiles" style="margin-top:10px">'
+                   f'<div class="tile"><p class="k">{L("profit_sales")}</p><p class="v">{_amt(pr["revenue"], seller)}</p></div>'
+                   f'<div class="tile"><p class="k">{L("profit_cost")}</p><p class="v">− {_amt(pr["cost"], seller)}</p></div></div>')
+        top = [r for r in pr["products"] if r["revenue"] > 0][:4]
+        if len(top) > 1:
+            rows = "".join(f'<div class="debt"><span>{_e(_cap(r["product"]))}</span><b>{_amt(r["profit"], seller)}</b></div>'
+                           for r in top)
+            out.append(f'<p class="note" style="text-align:left;margin:12px 0 4px">{L("profit_by_product")}</p>{rows}')
+    if pr["uncovered_n"]:
+        out.append(f'<p class="note" style="text-align:left;margin:10px 0 0">'
+                   f'{L("profit_gap", n=pr["uncovered_n"], amount=fmt_amount(pr["uncovered"], seller), products=", ".join(pr["missing"]) or "?")}</p>')
+    out.append("</section>")
+    return "".join(out)
+
+
+def _owe(data: dict, seller: dict) -> str:
+    owe = data.get("owe") or []
+    if not owe:
+        return ""
+    rows = "".join(f'<div class="debt"><span>{_e(o["name_raw"])}</span><b>{_amt(o["balance"], seller)}</b></div>'
+                   for o in owe[:5])
+    return (f'<section class="card"><h3>{L("you_owe")}</h3>'
+            f'<p style="margin:0 0 8px"><b style="font-size:20px">{_amt(data["owe_total"], seller)}</b> '
+            f'<span style="color:var(--ink2)">· {L("owe_people", n=len(owe))}</span></p>{rows}</section>')
+
+
+def _sol(data: dict, seller: dict) -> str:
+    st = data.get("sol")
+    if not st:
+        return ""
+    dots = []
+    for k, d in enumerate(st["rounds"], start=1):
+        paid = k <= st["paid_n"]
+        mine = k == st["my_turn"]
+        due = d <= st["today"]
+        color = "var(--bar)" if paid else ("var(--down)" if due else "var(--line)")
+        ch = "★" if mine else ("●" if paid else "○")
+        dots.append(f'<span title="{_e(day_label(d))}" style="color:{color};font-size:16px;letter-spacing:1px">{ch}</span>')
+    status = (L("sol_behind", n=st["behind_n"], amount=fmt_amount(st["behind"], seller)) if st["behind_n"]
+              else L("sol_ok"))
+    tiles = [(L("sol_paid_of", paid=st["paid_n"], hands=st["hands"]), status)]
+    if st["next_pay"] and st["paid_n"] < st["hands"]:
+        tiles.append((L("sol_next"), _e(day_label(st["next_pay"]))))
+    if st["received"] > 0:
+        tiles.append((L("sol_turn"), L("sol_collected", amount=fmt_amount(st["received"], seller))))
+    else:
+        tiles.append((L("sol_turn"), L("sol_turn_val", date=day_label(st["my_date"]), payout=fmt_amount(st["payout"], seller))))
+    tiles_html = "".join(f'<div class="tile"><p class="k">{k}</p><p class="v">{v}</p></div>' for k, v in tiles)
+    line = L("sol_line", share=fmt_amount(st["share"], seller), freq=C.word(C.FREQ_NAMES[st["frequency"]]), hands=st["hands"])
+    return (f'<section class="card"><h3>{L("sol_title")}</h3><p style="margin:0 0 8px;color:var(--ink2)">{line}</p>'
+            f'<p style="margin:0 0 6px;line-height:1.6;word-break:break-all">{"".join(dots)}</p>'
+            f'<p class="note" style="text-align:left;margin:0 0 8px">{L("sol_legend")}</p>'
+            f'<div class="tiles">{tiles_html}</div></section>')
 
 
 def _checks(data: dict, seller: dict) -> str:
@@ -637,7 +734,8 @@ def page_html(seller: dict, data: dict, token: str) -> str:
         empty = (f'<section class="card hero"><p class="lbl">{L("you_sold")}</p>'
                  f'<p class="big">0<small>{_unit()}</small></p>'
                  f'<p class="empty">{L("empty", period=period_label(p, anchor))}</p></section>')
-        return _wrap(seller, head + empty + _debts(data, seller) + _footer(data, token))
+        return _wrap(seller, head + _closed_banner(data) + empty + _debts(data, seller) + _owe(data, seller)
+                     + _sol(data, seller) + _footer(data, token))
 
     n_line = L("n_sales", n=c["n"])
     if p != "day":
@@ -675,21 +773,30 @@ def page_html(seller: dict, data: dict, token: str) -> str:
             chart += _day_table(data, seller)
         chart += "</section>"
 
-    body = head + hero + money_card + chart + _products(data, seller)
+    body = head + _closed_banner(data) + hero + money_card + chart + _products(data, seller) + _profit(data, seller)
     if p == "day":
         body += _sales_list(data, seller)
-    body += _debts(data, seller) + _checks(data, seller) + _footer(data, token)
+    body += _debts(data, seller) + _owe(data, seller) + _sol(data, seller) + _checks(data, seller) + _footer(data, token)
     return _wrap(seller, body)
 
 
+def _closed_banner(data: dict) -> str:
+    if data["p"] != "day" or data["anchor"] not in data.get("closed", {}):
+        return ""
+    reason = data["closed"][data["anchor"]]
+    return (f'<section class="card" style="background:var(--warnbg)"><p style="margin:0">'
+            f'{L("closed_day_banner", reason=f" ({reason})" if reason else "")}</p></section>')
+
+
 def _footer(data: dict, token: str) -> str:
-    return (f'<footer><p>{L("not_profit")}</p>'
+    has_costs = bool(data.get("profit") and data["profit"]["has_costs"])
+    return (f'<footer><p>{L("profit_note" if has_costs else "not_profit")}</p>'
             f'<p>{L("made_at", time=data["now"].strftime("%d/%m/%Y %H:%M"))} · '
             f'<a href="/r/{quote(token)}">{L("all_data")}</a></p></footer>')
 
 
 def _wrap(seller: dict, body: str) -> str:
-    lang = ("ht", "en", "fr")[C.lang()]
+    lang = C.code()
     title = f'Kanè · {C.word(C.REPORT["title"])}'
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
@@ -697,6 +804,7 @@ def _wrap(seller: dict, body: str) -> str:
 
 
 async def render(conn, seller: dict, token: str, p: str | None, d: str | None) -> str:
+    C.use(seller["language"])
     period, anchor = parse_query(p, d, seller)
     data = await build(conn, seller, period, anchor)
     return page_html(seller, data, token)
