@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from . import tools_parser
-from .normalize import (HALF, SPELLING, UNIT_WORDS, currency_of, norm_word, words_to_digits)
+from .normalize import (FUSED_CURRENCY, HALF, SPELLING, UNIT_WORDS, currency_of, norm_word, words_to_digits)
 from .schema import (Correction, DebtPayment, Item, ParseResult, PriceStatement, PromptAnswer, Question, Sale,
                      Settings)
 
@@ -54,7 +54,8 @@ def _prep(text: str) -> str:
     s = re.sub(r"(\d)\s*\$", r"\1 $", s)
     s = re.sub(r"\$\s*(\d)", r"$ \1", s)
     s = norm_word(s)
-    s = re.sub(r"(\d)(goud|gdes|gde|gd|g|htg|dola|usd|us)\b", r"\1 \2", s)
+    s = re.sub(r"(\d)(" + FUSED_CURRENCY + r")\b", r"\1 \2", s)   # '800ayisyen', '500goud' -> '800 ayisyen'
+
     s = re.sub(r"(\d+),(\d{3})\b", r"\1\2", s)  # 1,200 -> 1200
     words = s.split()
     words = [SPELLING.get(w, w) for w in words]

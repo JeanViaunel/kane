@@ -181,6 +181,43 @@ async def test_split_messages_not_linked(chat):
     assert "Tipye: 500 gourdes" in await chat.say("ki moun m dwe")
 
 
+async def test_real_chat_18_dec(chat):
+    # The owner's own messages, word for word.
+    r = await chat.say("Mw dwe Tipye $800ayisyen")
+    assert "you owe Tipye 4,000 gourdes (800 Haitian dollars)" in r
+    r = await chat.say("Mw t achete yon kes let nan menl")
+    assert "Is the 4,000 gourdes you owe Tipye for this purchase" in r
+    r = await chat.say("Samdi pase an sa pase")
+    assert "Thanks" not in r and "I dated the purchase" in r
+    assert "Is the 4,000 gourdes you owe Tipye for this purchase" in r
+
+
+async def test_unanswered_price_is_asked_again_once(chat):
+    r = await chat.say("m achte 1 kes let")
+    assert "How much did you pay for it?" in r
+    r = await chat.say("m achte 1 sak diri")            # a new purchase before answering
+    assert "How much did you pay for it?" in r
+    r = await chat.say("1500")
+    assert "1 sak diri = 1,500 gourdes" in r and "How many mamit" in r   # one question at a time
+    r = await chat.say("40")
+    assert "You haven't told me the price of the 1 kes" in r and "you bought today" in r
+    r = await chat.say("800")
+    assert "= 800 gourdes" in r and "haven't told me" not in r
+    async with transaction() as conn:
+        assert await fetchval(conn, "select count(*) from purchases where total_amount is null") == 0
+
+
+async def test_unanswered_price_is_not_asked_forever(chat):
+    await chat.say("m achte 1 kes let")
+    await chat.say("m achte 1 sak diri")
+    await chat.say("1500")
+    r = await chat.say("40")
+    assert "haven't told me the price" in r
+    await chat.say("2 diri 100")                         # she moves on: the question is not repeated
+    r = await chat.say("m achte 1 galon lwil 300")
+    assert "haven't told me the price" not in r
+
+
 async def test_price_answer_forms_and_reask(chat):
     await chat.say("m achte 1 sak diri")
     r = await chat.say("bagay sa a")

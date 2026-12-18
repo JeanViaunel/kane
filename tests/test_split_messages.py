@@ -30,6 +30,8 @@ def test_haitian_dollars_said_outright_are_not_guessed():
 
 @pytest.mark.parametrize("text,raw", [
     ("Mw dwe Tipye $400 ayisyen", "$ ayisyen"),
+    ("Mw dwe Tipye $800ayisyen", "$ ayisyen"),
+    ("m dwe Jo 500goud", "goud"),
     ("i owe Jo 50 us", "us"),
     ("m dwe Jo 400", None),
     ("m dwe Jo 400 goud ak 5 dola", None),        # mixed: leave it to the parser
@@ -101,3 +103,21 @@ def test_price_answers(text, expected):
 ])
 def test_day_answers(text, hint):
     assert day_answer(text) == hint
+
+
+@pytest.mark.parametrize("text,amount", [("Mw dwe Tipye $800ayisyen", 800), ("m dwe Tipye 800ayisyen", 800)])
+def test_supplier_debt_with_currency_stuck_to_the_number(text, amount):
+    r = RulesParser().parse(text)
+    assert r.type == "supplier" and r.supplier.action == "debt"
+    assert r.supplier.supplier_raw == "tipye" and r.supplier.amount == amount
+    assert currency_of(r.supplier.currency_raw) == "HTD"
+
+
+@pytest.mark.parametrize("text", ["Samdi pase an sa pase", "samdi pase", "sa pase samdi pase", "last saturday it happened",
+                                  "samdi pase m te achte l"])
+def test_day_answer_with_extra_words(text):
+    assert day_answer(text) is not None
+
+
+def test_day_answer_is_not_a_sale():
+    assert day_answer("samdi pase m vann 2 diri") is None

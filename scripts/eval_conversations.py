@@ -33,6 +33,17 @@ CHATS = {
         ("Kijanw fè Jwenn 7860 htg", ["131"], [REFUSED]),
         ("7860 lan", ["7,860"], [REFUSED, "didn't quite"]),
     ],
+    "the owner's chat of 18 Dec: debt, purchase, day": [
+        ("Mw dwe Tipye $800ayisyen", ["4,000", "Tipye"], []),
+        ("Mw t achete yon kes let nan menl", ["Tipye", "?"], []),
+        ("Samdi pase an sa pase", ["?"], ["Thanks ✓"]),
+    ],
+    "a newer purchase before the first price": [
+        ("m achte 1 kes let", ["How much"], []),
+        ("m achte 1 galon lwil", ["How much"], []),
+        ("1200", ["1,200"], []),
+        ("800", ["800"], ["Thanks ✓"]),
+    ],
     "short follow-up questions": [
         ("2 diri 100", ["100 gourdes"], []),
         ("konbyen m fè jodi a?", ["Today: 100"], []),

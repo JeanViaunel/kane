@@ -210,7 +210,11 @@ def price_answer(d: str) -> tuple[float, str | None, bool] | None:
 def day_answer(text: str) -> str | None:
     """'samdi pase', 'se samdi', 'it was last saturday': the day a purchase happened, when that is all the message says."""
     n = " ".join(re.sub(r"[^\w$ ]+", " ", norm_word(text)).split())
-    m = re.fullmatch(r"(?:(?:se|sa te|li te|m te achte l|m achte l|it was|i bought it|c etait|le) )?(" + DAY_PHRASE + r")(?: a| la| an)?", n)
+    lead = r"(?:(?:se|sa te pase|sa pase|sa te|li te|m te achte l|m achte l|it was|it happened|i bought it|c etait|le) )?"
+    # 'samdi pase an sa pase' (that was last Saturday), 'last saturday that's when', 'samdi m te achte l'
+    tail = (r"(?: a| la| an)?(?: (?:sa (?:te )?pase|sa te ye|li te pase|m te achte l|m achte l|that happened|it happened|"
+            r"that s when|thats when|c etait ce jour la))?")
+    m = re.fullmatch(lead + r"(" + DAY_PHRASE + r")" + tail, n)
     return m.group(1) if m else None
 
 

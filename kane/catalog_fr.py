@@ -138,6 +138,7 @@ FRENCH: dict[str, str] = {
     "purchase_cost_unit": "Chaque {unit} de {product} vous coûte {cost}.",
     "purchase_unclear": "Je n'ai pas compris cet achat. Écrivez-le comme ceci : \"j'ai acheté 1 sac riz 3500\".",
     "ask_purchase_amount": "Combien l'avez-vous payé ?",
+    "ask_earlier_purchase_amount": "Vous ne m'avez pas encore donné le prix de {readback} acheté {day}. Combien l'avez-vous payé ?",
     "ask_purchase_amount_separate": "D'accord, ce sont deux choses à part. Combien avez-vous payé cet achat ?",
     "ask_purchase_amount_credit": "D'accord, à crédit. Combien ça coûte ?",
     "reask_purchase_amount": "Je n'ai pas compris le prix. Combien avez-vous payé cet achat ? Écrivez un nombre, par exemple \"1500\" ou \"300 dollars haïtiens\".",

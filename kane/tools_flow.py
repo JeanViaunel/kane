@@ -300,6 +300,31 @@ async def _after_purchase_total(turn, purchase_id) -> None:
                           C.t("ask_purchase_supplier"))
         return
     await _maybe_ask_factor(turn, items)
+    await ask_unpriced(turn)
+
+
+UNPRICED_DAYS = 7
+
+
+async def ask_unpriced(turn) -> bool:
+    """A purchase still without a price because a newer question took the place of its own ('m achte 1 kès lèt',
+    then 'm achte 1 sak diri' before answering): ask about it once more when nothing else is open, then let it be."""
+    if turn.pending:
+        return False
+    pur = await fetchone(turn.conn, """
+        select * from purchases where seller_id=%s and status='active' and total_amount is null
+        and price_followup_at is null and created_at > %s order by created_at limit 1""",
+                         (turn.seller["id"], clock.now() - timedelta(days=UNPRICED_DAYS)))
+    if not pur:
+        return False
+    items = await stock.purchase_items(turn.conn, pur["id"])
+    if not items:
+        return False
+    await turn.conn.execute("update purchases set price_followup_at=%s where id=%s", (clock.now(), pur["id"]))
+    day = _day_words(pur["occurred_at"].astimezone(tz_of(turn.seller)).date(), turn.seller)
+    await _conv().ask(turn, "purchase_amount", {"purchase_id": str(pur["id"])},
+                      C.t("ask_earlier_purchase_amount", readback=stock.purchase_readback(items, None, turn.seller), day=day))
+    return True
 
 
 async def _memory_lines(turn, purchase_id, items: list[dict]) -> list[str]:
@@ -361,6 +386,7 @@ async def _save_factor(turn, payload: dict, factor: float, d: str) -> None:
         await turn.say(C.t("factor_saved", cost=_amt(turn, float(last["unit_cost"]) / factor), **args))
     else:
         await turn.say(C.t("factor_saved_nocost", **args))
+    await ask_unpriced(turn)
 
 
 async def void_last_purchase(turn) -> None:

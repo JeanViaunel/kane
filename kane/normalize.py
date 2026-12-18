@@ -217,12 +217,16 @@ def currency_of(raw: str | None) -> str | None:
     return None
 
 
+# Currency words written stuck to the number: '$800ayisyen', '500goud', '20us'.
+FUSED_CURRENCY = r"goud|gourdes|gourde|gdes|gde|gd|g|htg|dola|dolar|ayisyen|ayitien|ameriken|meriken|usd|us"
+
+
 def currency_in_text(text: str) -> str | None:
     """The currency words a message itself uses around its amounts ('$400 ayisyen' -> '$ ayisyen'), or None.
 
     A safety net for when a parser drops the currency word: None when the message mixes goud with dollars.
     """
-    n = norm_word(text)
+    n = re.sub(r"(\d)(" + FUSED_CURRENCY + r")\b", r"\1 \2", norm_word(text))
     if not re.search(r"\d", n):
         return None
     found = []

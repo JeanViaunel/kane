@@ -839,6 +839,9 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
     # Never drop an answer with "thanks": if it doesn't fit the open question, ask again in other words.
     if await tools_flow.reask(turn):
         return
+    if payload.get("q"):
+        await turn.say(C.t("reask_generic", q=payload["q"]))
+        return
     await clear_pending(turn)
     await turn.say(C.t("clarify_ok"))
 

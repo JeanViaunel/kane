@@ -343,6 +343,8 @@ CATALOG: dict[str, tuple[str, str]] = {
     "purchase_unclear": ("M pa konprann acha sa a. Ekri l konsa: \"m achte 1 sak diri 3500\".",
                          "I didn't understand that purchase. Write it like this: \"bought 1 sack rice 3500\"."),
     "ask_purchase_amount": ("Konbyen ou peye pou li?", "How much did you pay for it?"),
+    "ask_earlier_purchase_amount": ("Ou poko di m pri {readback} ou te achte {day} an. Konbyen ou te peye pou li?",
+                                    "You haven't told me the price of the {readback} you bought {day}. How much did you pay for it?"),
     "ask_purchase_amount_separate": ("Dakò, se 2 bagay apa. Konbyen ou peye pou acha sa a?",
                                      "OK, those are separate. How much did you pay for this purchase?"),
     "ask_purchase_amount_credit": ("Dakò, a kredi. Konbyen li koute?", "OK, on credit. How much does it cost?"),
