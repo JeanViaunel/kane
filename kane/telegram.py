@@ -11,12 +11,14 @@ import logging
 
 import httpx
 
+from .catalog import CODES, TELEGRAM_MENU
 from .config import get_settings
 from .whatsapp import Inbound
 
 log = logging.getLogger("kane.telegram")
 API = "https://api.telegram.org"
 POLL_SECONDS = 50
+BUTTONS = {label: typed for typed, labels in TELEGRAM_MENU.values() for label in labels}
 
 
 def enabled() -> bool:
@@ -38,10 +40,16 @@ def parse_update(update: dict) -> Inbound | None:
                 profile_name=sender.get("first_name"), timestamp=m.get("date"), channel="telegram")
     if "text" in m:
         text = m["text"]
-        parts = text.split(maxsplit=1)
-        if parts[:1] == ["/start"]:
-            # Telegram's Start button. A t.me/<bot>?start=CODE link adds the invite code after it.
-            text = "Bonjou" + (f" {parts[1]}" if len(parts) > 1 else "")
+        if text in BUTTONS:
+            text = BUTTONS[text]
+        elif text.startswith("/"):
+            parts = text[1:].split(maxsplit=1)
+            command = parts[0].split("@")[0].lower() if parts else ""
+            if command == "start":
+                # Telegram's Start button. A t.me/<bot>?start=CODE link adds the invite code after it.
+                text = "Bonjou" + (f" {parts[1]}" if len(parts) > 1 else "")
+            elif command in TELEGRAM_MENU:
+                text = TELEGRAM_MENU[command][0]
         return Inbound(kind="text", text=text, **base)
     voice = m.get("voice") or m.get("audio")
     if voice:
@@ -51,10 +59,14 @@ def parse_update(update: dict) -> Inbound | None:
     return Inbound(kind="other", **base)
 
 
-async def send_text(chat_id: str, body: str) -> tuple[str, str | None]:
+async def send_text(chat_id: str, body: str, buttons: list[list[str]] | None = None) -> tuple[str, str | None]:
     if not enabled():
         return "logged", None
     data = {"chat_id": int(chat_id), "text": body[:4096], "link_preview_options": {"is_disabled": True}}
+    if buttons:
+        data["reply_markup"] = {"keyboard": buttons, "resize_keyboard": True, "is_persistent": True}
+    elif buttons is not None:
+        data["reply_markup"] = {"remove_keyboard": True}
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             r = await client.post(_url("sendMessage"), json=data)
@@ -97,10 +109,25 @@ async def _handle(update: dict) -> None:
     await conversation.handle_inbound(inb)
 
 
+async def _set_menu(client: httpx.AsyncClient) -> None:
+    """The / menu. Telegram picks it by the phone's language; Kreyòl is the default."""
+    try:
+        for code, n in CODES.items():
+            body = {"commands": [{"command": c, "description": labels[n]} for c, (_, labels) in TELEGRAM_MENU.items()]}
+            if code != "ht":
+                body["language_code"] = code
+            r = await client.post(_url("setMyCommands"), json=body)
+            if r.status_code >= 400:
+                log.error("Telegram menu not set: %s", r.status_code)
+    except httpx.HTTPError as e:
+        log.warning("Telegram menu not set: %s", type(e).__name__)
+
+
 async def poll_loop() -> None:
     offset = None
     log.info("Telegram polling started")
     async with httpx.AsyncClient(timeout=POLL_SECONDS + 15) as client:
+        await _set_menu(client)
         while True:
             try:
                 body = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}

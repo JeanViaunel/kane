@@ -280,7 +280,7 @@ def _buckets(p: str, start_d: date, end_d: date, events: list[dict], seller: dic
         used = [h for h in range(24) if counts[h] or hours[h]]
         lo = min([6] + used)
         hi = max([20] + used)
-        return [{"key": h, "label": f"{h}è" if C.LANG == 0 else f"{h}h", "amount": hours[h], "n": counts[h],
+        return [{"key": h, "label": f"{h}è" if C.lang() == 0 else f"{h}h", "amount": hours[h], "n": counts[h],
                  "title": f"{h:02d}:00 – {h:02d}:59"} for h in range(lo, hi + 1)]
     days = {}
     d = start_d
@@ -796,7 +796,7 @@ def _footer(data: dict, token: str) -> str:
 
 
 def _wrap(seller: dict, body: str) -> str:
-    lang = "ht" if C.LANG == 0 else "en"
+    lang = C.code()
     title = f'Kanè · {C.word(C.REPORT["title"])}'
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
@@ -804,6 +804,7 @@ def _wrap(seller: dict, body: str) -> str:
 
 
 async def render(conn, seller: dict, token: str, p: str | None, d: str | None) -> str:
+    C.use(seller["language"])
     period, anchor = parse_query(p, d, seller)
     data = await build(conn, seller, period, anchor)
     return page_html(seller, data, token)

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import admin, clock, conversation, export, loanpage, ops, outbound, report, sms, summary, telegram, testpage, tools_flow, whatsapp
+from . import admin, clock, conversation, export, loanpage, ops, outbound, rates, report, sms, stt, summary, telegram, testpage, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
@@ -57,7 +57,7 @@ async def _scheduler_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await open_pool()
-    loops = [_scheduler_loop] if get_settings().scheduler_enabled else []
+    loops = [_scheduler_loop, rates.loop] if get_settings().scheduler_enabled else []
     loops += [channel.poll_loop for channel in (telegram, sms) if channel.enabled()]
     tasks = [asyncio.create_task(loop()) for loop in loops]
     yield
@@ -176,20 +176,28 @@ async def data_csv(token: str):
                     headers={"Content-Disposition": 'attachment; filename="kane-done.csv"', "Cache-Control": "no-store"})
 
 
+# Which company reads the messages depends on PARSER_MODE: (Kreyòl, English).
+READERS = {
+    "deepseek": ("DeepSeek (yon konpayi nan peyi Chin)", "DeepSeek, a company in China"),
+    "claude": ("Anthropic (Claude)", "Anthropic's Claude"),
+}
+
 PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kanè: konfidansyalite / privacy</title><style>body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;line-height:1.5}</style></head><body>
 <h1>Kanè</h1>
 <h2>Konfidansyalite</h2>
 <p>Kanè se yon kaye lavant sou WhatsApp pou ti machann. Nou kenbe mesaj ou voye ba nou, vant ak lis kredi ou, pou nou ka montre w total ou yo. Nou pa janm vann done w, e nou pa janm ekri kliyan w yo.</p>
 <p>Ou ka mande yon kopi tout done w nenpòt lè (ekri VOYE DONE M) oswa efase tout (ekri EFASE TOUT). Si w pa vle resevwa mesaj nou ankò, ekri STOP.</p>
-<p>Pou analize mesaj yo, nou itilize sèvis Anthropic (Claude) ak, pou nòt vokal, AssemblyAI. Done yo estoke sou yon sèvè Kanè jere.</p>
+<p>Pou analize mesaj yo, nou itilize sèvis {reader_ht} ak, pou nòt vokal, {voice}. Done yo estoke sou yon sèvè Kanè jere.</p>
 <h2>Privacy</h2>
 <p>Kanè is a WhatsApp sales notebook for small traders. We keep the messages you send, your sales and your credit list so we can show you your totals. We never sell your data and never contact your customers.</p>
 <p>You can get a copy of all your data at any time (write VOYE DONE M) or delete everything (write EFASE TOUT). To stop our messages, write STOP.</p>
-<p>Messages are read by Anthropic's Claude and, for voice notes, AssemblyAI. Data is stored on a server that Kanè manages.</p>
+<p>Messages are read by {reader_en} and, for voice notes, {voice}. Data is stored on a server that Kanè manages.</p>
 </body></html>"""
 
 
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy():
-    return HTMLResponse(PRIVACY)
+    ht, en = READERS.get(get_settings().parser_mode, READERS["claude"])
+    return HTMLResponse(PRIVACY.replace("{reader_ht}", ht).replace("{reader_en}", en)
+                        .replace("{voice}", "DeepSeek" if stt.english_only() else "AssemblyAI"))

@@ -19,8 +19,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from . import clock
-from .config import get_settings
+from . import clock, rates
 from .db import fetchall, fetchone, fetchval
 from .ledger import _f, fmt_amount, item_text, local_now, occurred_at_from_hint, resolve_product, tz_of
 from .normalize import UNIT_WORDS, money, norm_name, norm_word, resolve_currency, to_htg
@@ -43,15 +42,14 @@ def norm_unit(u: str | None) -> str | None:
 
 async def record_purchase(conn, seller: dict, msg_id, p: Purchase, supplier_id=None) -> dict:
     """Store one purchase with its items. Returns {"purchase": row, "items": [...], "owed": float|None}."""
-    s = get_settings()
     cur, _ = resolve_currency(p.currency_raw, seller["currency_default"], seller.get("dola_means"))
     items = []
     for it in p.items:
         pid, pnorm = await resolve_product(conn, seller["id"], it.product_raw, it.product_guess)
-        line = to_htg(it.line_amount, cur, s.usd_htg_rate) if it.line_amount else None
+        line = to_htg(it.line_amount, cur, rates.usd_htg()) if it.line_amount else None
         items.append({"product_id": pid, "product_raw": it.product_raw, "product_norm": pnorm,
                       "quantity": float(it.quantity), "unit": norm_unit(it.unit), "line_amount": line})
-    total = to_htg(p.total_amount, cur, s.usd_htg_rate) if p.total_amount is not None else None
+    total = to_htg(p.total_amount, cur, rates.usd_htg()) if p.total_amount is not None else None
     if total is None and items and all(i["line_amount"] for i in items):
         total = round(sum(i["line_amount"] for i in items), 2)
     for i in items:
@@ -61,7 +59,7 @@ async def record_purchase(conn, seller: dict, msg_id, p: Purchase, supplier_id=N
             i["unit_cost"] = round(total / i["quantity"], 4)
         else:
             i["unit_cost"] = None
-    paid_now = to_htg(p.paid_now, cur, s.usd_htg_rate) if p.paid_now is not None else None
+    paid_now = to_htg(p.paid_now, cur, rates.usd_htg()) if p.paid_now is not None else None
     occurred = occurred_at_from_hint(p.time_hint, seller)
     row = await fetchone(conn, """
         insert into purchases (seller_id, message_id, occurred_at, total_amount, amount_raw, currency_raw, supplier_id,

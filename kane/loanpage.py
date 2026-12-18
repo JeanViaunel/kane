@@ -182,14 +182,14 @@ def page_html(seller: dict, data: dict) -> str:
     out.append(f'<footer><p>{L("not_audited")}</p><p>{L("privacy")}</p>'
                f'<p>{L("made_at", time=data["now"].strftime("%d/%m/%Y %H:%M"), until=report.day_label(data["expires"], weekday=False))}</p>'
                f'</footer>')
-    lang = "ht" if C.LANG == 0 else "en"
+    lang = C.code()
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
             f'<title>Kanè · {L("title")}</title><style>{CSS}</style></head><body><main>{"".join(out)}</main></body></html>')
 
 
 def gone_html() -> str:
-    lang = "ht" if C.LANG == 0 else "en"
+    lang = C.code()
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
             f'<title>Kanè</title></head><body style="font-family:system-ui,sans-serif;margin:16px;color:#222">'
@@ -204,5 +204,6 @@ async def render(conn, token: str) -> str | None:
     seller = await fetchone(conn, "select * from sellers where id=%s", (page["seller_id"],))
     if seller is None:
         return None
+    C.use(seller["language"])
     await conn.execute("update loan_pages set views = views + 1, last_viewed_at=%s where id=%s", (clock.now(), page["id"]))
     return page_html(seller, await build(conn, seller, page))

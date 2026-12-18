@@ -11,9 +11,8 @@ from datetime import datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import catalog as C
+from . import catalog as C, rates
 from . import clock
-from .config import get_settings
 from .db import fetchall, fetchone, fetchval
 from .normalize import UNIT_WORDS, money, norm_name, norm_word, resolve_currency, to_htg
 from .schema import Item, Sale
@@ -50,7 +49,7 @@ def fmt_amount(htg: float | None, seller: dict) -> str:
     if cur == "HTD":
         return f"{base} ({money(round(htg / 5, 2))} dola)"
     if cur == "USD":
-        rate = get_settings().usd_htg_rate
+        rate = rates.usd_htg()
         return f"{base} (US${money(round(htg / rate, 2))})"
     return base
 
@@ -151,7 +150,7 @@ async def price_book(conn, seller_id) -> list[tuple[str, float]]:
 async def save_price(conn, seller: dict, msg_id, product_raw: str, price: float, currency_raw: str | None,
                      unit: str | None, bundle_size: float | None) -> tuple[str, float]:
     cur, _ = resolve_currency(currency_raw, seller["currency_default"], seller.get("dola_means"))
-    htg = to_htg(price, cur, get_settings().usd_htg_rate)
+    htg = to_htg(price, cur, rates.usd_htg())
     pid, pnorm = await resolve_product(conn, seller["id"], product_raw)
     now = clock.now()
     await conn.execute("""update price_points set valid_to = %s
@@ -190,13 +189,25 @@ def item_text(it: dict) -> str:
     return f"{qty}{unit} {it['product_norm']}"
 
 
+def conversion(event: dict, seller: dict) -> str:
+    """' (60 US dollars × 131)' when the amount was said in another currency, so the seller sees where it comes from."""
+    raw, total = _f(event.get("amount_raw")), _f(event.get("total_amount"))
+    if not raw or not total or event.get("total_source") == "computed":
+        return ""
+    rate = round(abs(total) / raw, 2)
+    if rate <= 1 or (seller.get("currency_default") or "HTG") != "HTG":
+        return ""                            # fmt_amount already shows both for sellers who count in dollars
+    return f" ({money(raw)} {C.word(C.CURRENCY_NAMES['HTD' if rate == 5 else 'USD'])} × {money(rate)})"
+
+
 def make_readback(event: dict, items: list[dict], seller: dict) -> str:
     parts = ", ".join(item_text(i) for i in items) if items else ""
     total = _f(event.get("total_amount"))
     if total is not None:
         amt = fmt_amount(abs(total), seller)
+        amt += conversion(event, seller)
         return f"{parts} = {amt}" if parts else amt
-    return f"{parts} (pa gen pri)" if C.LANG == 0 else f"{parts} (no price)"
+    return f"{parts} ({C.word(('pa gen pri', 'no price', 'sans prix'))})"
 
 
 async def _expected_total(conn, seller_id, items: list[dict]) -> tuple[float | None, list[tuple[str, float]]]:
@@ -218,14 +229,13 @@ async def _expected_total(conn, seller_id, items: list[dict]) -> tuple[float | N
 async def record_sale(conn, seller: dict, msg_id, sale: Sale, kind: str, confidence: float,
                       low_confidence: bool = False) -> Recorded:
     """Store one sale (or return) with its items. Totals: stated > sum of line amounts > price book > unpriced."""
-    s = get_settings()
     cur, needs_dola = resolve_currency(sale.currency_raw, seller["currency_default"], seller.get("dola_means"))
     sign = -1 if kind == "return" else 1
     items: list[dict] = []
     for it in sale.items:
         pid, pnorm = await resolve_product(conn, seller["id"], it.product_raw, it.product_guess)
         unit = UNIT_WORDS.get(norm_word(it.unit or ""), it.unit) if it.unit else None
-        line = to_htg(it.line_amount, cur, s.usd_htg_rate) if it.line_amount else None
+        line = to_htg(it.line_amount, cur, rates.usd_htg()) if it.line_amount else None
         items.append({"product_id": pid, "product_raw": it.product_raw, "product_norm": pnorm,
                       "quantity": it.quantity, "unit": unit, "line_amount": line,
                       "is_return": kind == "return" or it.is_return, "bundle_size": it.bundle_size})
@@ -233,7 +243,7 @@ async def record_sale(conn, seller: dict, msg_id, sale: Sale, kind: str, confide
     total = None
     source = None
     if sale.total_amount is not None:
-        total, source = to_htg(sale.total_amount, cur, s.usd_htg_rate), "stated"
+        total, source = to_htg(sale.total_amount, cur, rates.usd_htg()), "stated"
     elif items and all(i["line_amount"] for i in items):
         total, source = round(sum(i["line_amount"] for i in items), 2), "line_items"
         amount_raw = sum(it.line_amount for it in sale.items if it.line_amount)
@@ -330,12 +340,19 @@ async def void_sale(conn, seller: dict, event: dict, cause_msg) -> str:
     return make_readback(event, items, seller)
 
 
+def _usd_rate_of(event: dict, seller: dict) -> float:
+    """The rate a sale in US dollars was saved with, so correcting it later doesn't move it to another day's rate."""
+    raw, total = _f(event.get("amount_raw")), _f(event.get("total_amount"))
+    cur, _ = resolve_currency(event.get("currency_raw"), seller["currency_default"], seller.get("dola_means"))
+    return round(abs(total) / raw, 2) if cur == "USD" and raw and total else rates.usd_htg()
+
+
 async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from: str | None = None,
                     product_to: str | None = None, new_items: list[Item] | None = None,
                     new_total: float | None = None, currency_raw: str | None = None) -> tuple[str, dict]:
     """Apply a correction and keep the old version in sale_event_revisions."""
     before = await snapshot(conn, event["id"])
-    s = get_settings()
+    rate = _usd_rate_of(event, seller)
     if product_to:
         items = await event_items(conn, event["id"])
         target = None
@@ -356,24 +373,35 @@ async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from:
                                   seller.get("dola_means"))
         for it in new_items:
             pid, pnorm = await resolve_product(conn, seller["id"], it.product_raw, it.product_guess)
-            line = to_htg(it.line_amount, cur, s.usd_htg_rate) if it.line_amount else None
+            line = to_htg(it.line_amount, cur, rate) if it.line_amount else None
             await conn.execute("""
                 insert into sale_items (sale_event_id, product_id, product_raw, product_norm, quantity, unit, line_amount,
                                         is_return, bundle_size) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                                (event["id"], pid, it.product_raw, pnorm, it.quantity, it.unit, line,
                                 event["kind"] == "return", it.bundle_size))
+    if new_total is None and currency_raw and not new_items and event.get("amount_raw") is not None:
+        new_total = float(event["amount_raw"])          # same amount, another currency
     if new_total is not None:
+        if currency_raw and not new_items:              # keep the line amounts in step with the total
+            old_cur, _ = resolve_currency(event.get("currency_raw"), seller["currency_default"], seller.get("dola_means"))
+            new_cur, _ = resolve_currency(currency_raw, seller["currency_default"], seller.get("dola_means"))
+            ratio = to_htg(1, new_cur, rate) / to_htg(1, old_cur, rate)
+            await conn.execute("""update sale_items set line_amount = round(line_amount * %s::numeric, 2)
+                                  where sale_event_id=%s and line_amount is not null""", (ratio, event["id"]))
         cur, _ = resolve_currency(currency_raw or event.get("currency_raw"), seller["currency_default"],
                                   seller.get("dola_means"))
-        htg = to_htg(new_total, cur, s.usd_htg_rate)
+        htg = to_htg(new_total, cur, rate)
         sign = -1 if event["kind"] == "return" else 1
         await conn.execute("""update sale_events set total_amount=%s, total_source='stated', amount_raw=%s,
+                              currency_raw = coalesce(%s, currency_raw),
                               flag = case when flag = 'price_conflict' then null else flag end where id=%s""",
-                           (sign * htg, new_total, event["id"]))
+                           (sign * htg, new_total, currency_raw, event["id"]))
     elif new_items and all(i.line_amount for i in new_items):
         total = sum(i.line_amount for i in new_items)
-        await conn.execute("update sale_events set total_amount=%s, total_source='line_items' where id=%s",
-                           (total, event["id"]))
+        sign = -1 if event["kind"] == "return" else 1
+        await conn.execute("""update sale_events set total_amount=%s, total_source='line_items', amount_raw=%s,
+                              currency_raw = coalesce(%s, currency_raw) where id=%s""",
+                           (sign * to_htg(total, cur, rate), total, currency_raw, event["id"]))
     await conn.execute("update sale_events set flag = null where id = %s and flag = 'low_confidence'", (event["id"],))
     await _sync_credit(conn, seller, event["id"], cause_msg)
     after = await _revise(conn, event["id"], before, cause_msg)

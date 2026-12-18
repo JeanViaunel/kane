@@ -37,7 +37,7 @@ def env(monkeypatch):
 def sent(monkeypatch):
     out = []
 
-    async def fake(channel, address, body):
+    async def fake(channel, address, body, buttons=None):
         out.append((channel, address, body))
         return "sent", None
     monkeypatch.setattr(channels, "send", fake)
@@ -50,7 +50,7 @@ def ops_chat(monkeypatch, env):
     env(OPS_TELEGRAM_CHAT_ID="99", TELEGRAM_BOT_TOKEN="test-token")
     out = []
 
-    async def fake(chat_id, body):
+    async def fake(chat_id, body, buttons=None):
         out.append((chat_id, body))
         return "sent", None
     monkeypatch.setattr(telegram, "send_text", fake)

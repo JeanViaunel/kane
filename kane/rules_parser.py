@@ -17,9 +17,9 @@ from .normalize import (HALF, SPELLING, UNIT_WORDS, currency_of, norm_word, word
 from .schema import (Correction, DebtPayment, Item, ParseResult, PriceStatement, PromptAnswer, Question, Sale,
                      Settings)
 
-YES = {"wi", "yes", "oui", "we", "dako", "ok", "okay", "oke", "sa k bon", "se sa", "1", "y", "korek", "correct", "right", "wi se sa"}
+YES = {"wi", "ui", "yes", "oui", "yep", "wep", "we", "dako", "ok", "okay", "oke", "sa k bon", "se sa", "1", "y", "korek", "correct", "right", "wi se sa"}
 NO = {"non", "no", "pa", "nope", "n", "2", "se pa sa", "pa sa", "non se pa sa"}
-SKIP = {"pase", "skip", "sote", "kite", "kite sa", "pa konnen", "m pa konnen", "pass"}
+SKIP = {"pase", "passer", "skip", "sote", "kite", "kite sa", "pa konnen", "m pa konnen", "pass"}
 
 CURRENCY_TOKENS = {"goud", "g", "htg", "gd", "gde", "gdes", "dola", "$", "us", "usd", "us$", "dollar", "dollars"}
 FILLER = {"a", "la", "nan", "an", "yo", "m", "mwen", "mw", "vann", "vand", "sold", "sell", "vendu", "j", "te", "jodi",
@@ -82,6 +82,31 @@ def _is_num(tok: str) -> bool:
     return bool(re.fullmatch(r"\d+(\.\d+)?", tok))
 
 
+LANGUAGES = {"kreyol": "ht", "creole": "ht", "franse": "fr", "francais": "fr", "french": "fr",
+             "angle": "en", "anglais": "en", "english": "en"}
+
+
+def language_request(text: str) -> str | None:
+    """'ht', 'fr' or 'en' when the message is just that choice ("Français"), 'ask' for any other message about
+    languages. Writing in another language is never a request: the seller's own language stays."""
+    n = re.sub(r"[^\w ]+", " ", norm_word(text)).split()
+    if not n or len(n) > 8 or any(w.isdigit() for w in n):
+        return None
+    named = {LANGUAGES[w] for w in n if w in LANGUAGES}
+    about = bool(re.search(r"\b(lang|langue|langues|language|languages|pale|parle|parles|parlez|parler|speak)\b", " ".join(n)))
+    if len(named) == 1 and len(n) == 1:
+        return named.pop()
+    if named and about or re.search(r"\b(lang|langue|langues|language|languages)\b", " ".join(n)):
+        return "ask"
+    return None
+
+
+_RATE = re.compile(r"^(?:ki |konbyen |what is |what'?s |what s |the |le |quel est le )*(?:to|taux|to a|taux a|rate|the rate)(?: (?:a|la) ye)?(?: jodi a| today)? ?[?]?$"
+                   r"|\b(?:to|taux)(?: \w+)? (?:du jour|dujou|di jou|jou a|jounen an|jodi a|dola|dolar|chanj|echanj|de change|d echange|brh)\b"
+                   r"|\b(?:exchange|dollar|usd) rate\b|\brate (?:of the day|for today)\b"
+                   r"|^(?:a )?(?:konbyen|combien|kob|how much)(?: is| vaut| est)?(?: the| le| yon| one| 1)? (?:dola|dollar|us)\w*(?: ameriken| meriken| us)?(?: a| la)?(?: (?:ye|vo|fe|worth))?(?: jodi a| today| kounye a| aujourd hui)? ?[?]?$")
+
+
 class RulesParser:
     """known_products maps alias_norm -> canonical name (global and the seller's own aliases)."""
 
@@ -117,8 +142,8 @@ class RulesParser:
 
     def _prompt_answer(self, n: str, d: str, pending: str | None) -> ParseResult | None:
         short = n.strip(" .!?")
-        if short in YES or re.fullmatch(r"(wi|yes|oui|dako|ok)( \w+){0,2}", short) and not re.search(r"\d", short):
-            if short.startswith(("wi efase", "yes delete")):
+        if short in YES or re.fullmatch(r"(wi|ui|yes|oui|dako|ok)( \w+){0,2}", short) and not re.search(r"\d", short):
+            if short.startswith(("wi efase", "ui efase", "yes delete", "oui efase", "oui effacer")):
                 return None
             return ParseResult(type="prompt_answer", confidence=0.95, prompt_answer=PromptAnswer(answer="yes"))
         if short in NO or re.fullmatch(r"(non|no)( \w+){0,2}", short) and not re.search(r"\d", short):
@@ -151,9 +176,9 @@ class RulesParser:
             return ParseResult(type="settings", confidence=0.99, settings=Settings(action="keep"))
         if re.match(r"(rapo|rapport|report|rapo lavant|sales report)\b", s):
             return ParseResult(type="settings", confidence=0.95, settings=Settings(action="report", value_text=s))
-        if re.search(r"\b(voye done m|voye done mwen|send me my data|send my data|export|ekspote|telechaje done|done m yo)\b", s):
+        if re.search(r"\b(voye done m|voye done mwen|send me my data|send my data|export|ekspote|telechaje done|done m yo|envoy(?:er|ez|e) (?:moi )?mes donnees)\b", s):
             return ParseResult(type="settings", confidence=0.95, settings=Settings(action="export"))
-        if re.search(r"\b(efase tout|delete everything|delete all|delete my data|efase done m|efase tout bagay)\b", s):
+        if re.search(r"\b(efase tout|delete everything|delete all|delete my data|efase done m|efase tout bagay|tout effacer|effacer tout|efface tout)\b", s):
             return ParseResult(type="settings", confidence=0.95, settings=Settings(action="delete_all"))
         if re.search(r"\b(rezime|summary|resume)\b", s) and re.search(r"\d|\b(le|time|heure|a)\b", d):
             return ParseResult(type="settings", confidence=0.9, settings=Settings(action="summary_time", value_text=s))
@@ -165,6 +190,8 @@ class RulesParser:
     def _question(self, n: str, d: str) -> ParseResult | None:
         s = n
         q = None
+        if _RATE.search(s.strip()) and not re.search(r"\b(vann|sold|vendu|kredi|credit|peye|paid|dwe|owes?)\b", s):
+            return ParseResult(type="question", confidence=0.95, question=Question(intent="exchange_rate"))
         if re.fullmatch(r"kredi|credit|det|det yo", s.strip()) or re.search(
                 r"\b(kiyes|kiles|ki moun|kimoun|who|qui)\b.*\b(dwe|owe|owes|doit)\b", s):
             q = Question(intent="who_owes", n=5)

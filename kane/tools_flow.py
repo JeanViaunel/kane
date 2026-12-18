@@ -12,7 +12,7 @@ import secrets
 from datetime import date, timedelta
 
 from . import catalog as C
-from . import clock, market, sol as solmod, stock, suppliers
+from . import clock, market, rates, sol as solmod, stock, suppliers
 from .config import get_settings
 from .db import fetchall, fetchone, fetchval
 from .ledger import fmt_amount, item_text, local_now, tz_of
@@ -34,7 +34,7 @@ def _conv():
 
 def _htg(turn, amount: float, currency_raw: str | None) -> float:
     cur, _ = resolve_currency(currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
-    return to_htg(amount, cur, get_settings().usd_htg_rate)
+    return to_htg(amount, cur, rates.usd_htg())
 
 
 def _amt(turn, htg: float) -> str:
@@ -42,7 +42,7 @@ def _amt(turn, htg: float) -> str:
 
 
 def _unit_name(u: str | None) -> str:
-    return C.word(C.UNIT_NAMES.get(u or "unit", (u or "", u or "")))
+    return C.word(C.UNIT_NAMES.get(u or "unit", (u or "",) * 3))
 
 
 def _short_day(d: date) -> str:

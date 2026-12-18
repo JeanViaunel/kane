@@ -10,6 +10,7 @@ from datetime import datetime, time, timedelta
 from . import clock
 from .config import get_settings
 from .db import fetchall, fetchone, fetchval, transaction
+from . import catalog as C
 from . import channels, sms
 from .access import outbound_held
 
@@ -47,7 +48,7 @@ class Outbox:
                 if await outbound_held(conn):
                     return
             for phone, text in self.direct:
-                await channels.send(self.channel or "whatsapp", phone, text)
+                await channels.send(self.channel or "whatsapp", phone, text, [])
 
 
 def in_quiet_hours(local: datetime) -> bool:
@@ -80,9 +81,23 @@ async def _cost_estimate(conn) -> float:
     return s.wa_reply_cost_usd if (n or 0) >= s.wa_free_replies_per_month else 0.0
 
 
+async def _buttons(conn, seller: dict) -> list[list[str]]:
+    """The answers to the open question, or the menu when there is none."""
+    p = await fetchone(conn, "select kind, payload from pending_prompts where seller_id=%s and expires_at > %s",
+                       (seller["id"], clock.now()))
+    kind = p["kind"] if p else None
+    if kind == "delete_confirm":
+        kind = f"delete_{(p['payload'] or {}).get('stage', 1)}"
+    if kind in C.ANSWERS:
+        return [C.word(C.ANSWERS[kind])]
+    if kind or seller["status"] == "pending":
+        return []                          # the answer is a name or an amount: nothing to tap
+    return [[C.word(C.TELEGRAM_MENU[c][1]) for c in row] for row in C.TELEGRAM_BUTTONS]
+
+
 async def send_queued(message_id) -> None:
     async with transaction() as conn:
-        row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, s.phone_e164 from messages m
+        row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, s.phone_e164, s.language, s.status as seller_status, s.id as seller_id from messages m
                                       join sellers s on s.id = m.seller_id where m.id = %s for update""", (message_id,))
         if not row or row["status"] != "queued":
             return
@@ -94,7 +109,11 @@ async def send_queued(message_id) -> None:
             cost = await _cost_estimate(conn)
         else:
             cost = sms.cost(row["body"]) if row["channel"] == "sms" else 0.0
-    status, provider_id = await channels.send(row["channel"], row["phone_e164"], row["body"])
+        buttons = None
+        if row["channel"] == "telegram":
+            C.use(row["language"])
+            buttons = await _buttons(conn, {"id": row["seller_id"], "status": row["seller_status"]})
+    status, provider_id = await channels.send(row["channel"], row["phone_e164"], row["body"], buttons)
     async with transaction() as conn:
         await conn.execute("""update messages set status=%s, provider_message_id=coalesce(%s, provider_message_id),
                               cost_usd_estimate=%s where id=%s""", (status, provider_id, cost, message_id))
