@@ -604,7 +604,7 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
     elif r.type == "settings" and r.settings:
         await _settings(turn, r)
     elif r.type == "help":
-        await turn.say(C.t("help") + "\n" + C.t("help_tools"))
+        await turn.say(C.t("help") + "\n\n" + C.t("help_tools"))
     else:
         await _smalltalk(turn, "other_reply")
 

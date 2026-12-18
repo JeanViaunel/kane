@@ -282,8 +282,28 @@ CATALOG: dict[str, tuple[str, str]] = {
 
     # Help, other, STOP (§5.1.1, §18)
     "help": (
-        "Ou ka: voye yon vant (\"2 diri 100\"), mande \"konbyen m fè jodi a?\", di \"anile dènye a\", \"Jan pran 2 diri a kredi\", \"kiyès ki dwe m?\", \"taux du jour\", RAPÒ (jodi a), RAPÒ SEMÈN, RAPÒ MWA, VOYE DONE M, EFASE TOUT, LANG, STOP.",
-        "You can: send a sale (\"2 rice 100\"), ask \"how much today?\", say \"cancel the last one\", \"Jan took 2 rice on credit\", \"who owes me?\", \"exchange rate\", REPORT (today), REPORT WEEK, REPORT MONTH, SEND MY DATA, DELETE EVERYTHING, LANGUAGE, STOP.",
+        "Men sa ou ka voye m:\n"
+        "- Yon vant: \"2 diri 100\"\n"
+        "- Total jodi a: \"konbyen m fè jodi a?\"\n"
+        "- Anile: \"anile dènye a\"\n"
+        "- Kredi: \"Jan pran 2 diri a kredi\"\n"
+        "- Moun ki dwe w: \"kiyès ki dwe m?\"\n"
+        "- To dola a: \"taux du jour\"\n"
+        "- Rapò: RAPÒ, RAPÒ SEMÈN, RAPÒ MWA\n"
+        "- Done w: VOYE DONE M, EFASE TOUT\n"
+        "- Lang: LANG\n"
+        "- Sispann mesaj yo: STOP",
+        "Here's what you can send me:\n"
+        "- A sale: \"2 rice 100\"\n"
+        "- Today's total: \"how much today?\"\n"
+        "- Cancel: \"cancel the last one\"\n"
+        "- Credit: \"Jan took 2 rice on credit\"\n"
+        "- Who owes you: \"who owes me?\"\n"
+        "- Dollar rate: \"exchange rate\"\n"
+        "- Reports: REPORT, REPORT WEEK, REPORT MONTH\n"
+        "- Your data: SEND MY DATA, DELETE EVERYTHING\n"
+        "- Language: LANGUAGE\n"
+        "- Stop messages: STOP",
     ),
     "other_reply": (
         "Mwen se Kanè, kaye lavant ou. Voye m yon vant tankou \"2 diri 100\", oswa mande \"konbyen m fè jodi a?\"",
@@ -432,10 +452,20 @@ CATALOG: dict[str, tuple[str, str]] = {
     "summary_closed": ("Mache a pa t fèt jodi a, kidonk m pa konpare l ak yè.",
                        "There was no market today, so I'm not comparing it with yesterday."),
     "help_tools": (
-        "Lòt bagay: \"m achte 1 sak diri 3500\", \"benefis semèn sa\", \"m dwe Madan Jak 3000\", \"ki moun m dwe?\", "
-        "\"m nan yon sol 250 chak jou, 20 moun, men pa m se 5\", \"m peye sol\", \"mache pa t fet jodi a\", FÈY PRÈ.",
-        "More: \"bought 1 sack rice 3500\", \"profit this week\", \"I owe Madan Jak 3000\", \"who do I owe?\", "
-        "\"I'm in a sol 250 every day, 20 people, my turn is 5\", \"paid sol\", \"no market today\", LOAN PAGE.",
+        "Lòt bagay:\n"
+        "- Acha: \"m achte 1 sak diri 3500\"\n"
+        "- Benefis: \"benefis semèn sa a\"\n"
+        "- Sa ou dwe: \"m dwe Madan Jak 3000\", \"ki moun m dwe?\"\n"
+        "- Sòl: \"m nan yon sòl 250 chak jou, 20 moun, men pa m se 5\", \"m peye sòl\"\n"
+        "- Jou san mache: \"mache pa t fèt jodi a\"\n"
+        "- Fèy pou prè: FÈY PRÈ",
+        "More:\n"
+        "- Purchases: \"bought 1 sack rice 3500\"\n"
+        "- Profit: \"profit this week\"\n"
+        "- What you owe: \"I owe Madan Jak 3000\", \"who do I owe?\"\n"
+        "- Sòl: \"I'm in a sol 250 every day, 20 people, my turn is 5\", \"paid sol\"\n"
+        "- No market: \"no market today\"\n"
+        "- Loan page: LOAN PAGE",
     ),
 }
 

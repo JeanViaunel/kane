@@ -103,7 +103,17 @@ FRENCH: dict[str, str] = {
     "quiet_offer": "Voulez-vous que je reste silencieux sauf en cas de problème ? Répondez TRANKIL ou KENBE.",
     "quiet_on": "D'accord, je reste silencieux et je n'écris que si c'est nécessaire.",
     "quiet_off": "D'accord, je confirme chaque vente.",
-    "help": "Vous pouvez : envoyer une vente (\"2 diri 100\"), demander \"combien j'ai fait aujourd'hui ?\", dire \"annule la dernière vente\", \"Jan a pris 2 diri à crédit\", \"qui me doit ?\", \"taux du jour\", ENVOYER MES DONNÉES, TOUT EFFACER, LANGUE, STOP.",
+    "help": ("Voici ce que vous pouvez m'envoyer :\n"
+             "- Une vente : \"2 diri 100\"\n"
+             "- Total du jour : \"combien j'ai fait aujourd'hui ?\"\n"
+             "- Annuler : \"annule la dernière vente\"\n"
+             "- Crédit : \"Jan a pris 2 diri à crédit\"\n"
+             "- Qui vous doit : \"qui me doit ?\"\n"
+             "- Taux du dollar : \"taux du jour\"\n"
+             "- Rapports : RAPPORT, RAPPORT SEMAINE, RAPPORT MOIS\n"
+             "- Vos données : ENVOYER MES DONNÉES, TOUT EFFACER\n"
+             "- Langue : LANGUE\n"
+             "- Arrêter les messages : STOP"),
     "other_reply": "Je suis Kanè, votre cahier de ventes. Envoyez-moi une vente comme \"2 diri 100\", ou demandez \"combien j'ai fait aujourd'hui ?\"",
     "off_topic": "Je ne peux pas vous aider pour cela : je tiens seulement votre cahier de ventes. Si vous avez une vente à noter, je suis là.",
     "privacy_reply": "Vos messages et vos ventes sont conservés sur le serveur de Kanè. Un service d'IA lit les messages pour comprendre les ventes, et l'équipe de Kanè peut les voir pour vous aider. Nous ne vendons pas vos données. Tous les détails : {url}",
@@ -197,7 +207,13 @@ FRENCH: dict[str, str] = {
     "summary_sol_tomorrow": "Demain c'est jour de sòl : {share}.",
     "summary_sol_turn_tomorrow": "Demain c'est votre tour au sòl : {payout}.",
     "summary_closed": "Il n'y avait pas de marché aujourd'hui, donc je ne compare pas avec hier.",
-    "help_tools": "Aussi : \"j'ai acheté 1 sac riz 3500\", \"bénéfice cette semaine\", \"je dois Madan Jak 3000\", \"à qui je dois ?\", \"je suis dans un sol 250 chaque jour, 20 personnes, mon tour est 5\", \"j'ai payé le sol\", \"pas de marché aujourd'hui\", PAGE PRÊT.",
+    "help_tools": ("Aussi :\n"
+                   "- Achats : \"j'ai acheté 1 sac riz 3500\"\n"
+                   "- Bénéfice : \"bénéfice cette semaine\"\n"
+                   "- Ce que vous devez : \"je dois Madan Jak 3000\", \"à qui je dois ?\"\n"
+                   "- Sol : \"je suis dans un sol 250 chaque jour, 20 personnes, mon tour est 5\", \"j'ai payé le sol\"\n"
+                   "- Pas de marché : \"pas de marché aujourd'hui\"\n"
+                   "- Page prêt : PAGE PRÊT"),
 }
 
 # French third entries for the word tables in catalog.py (report page, loan page, units, dates).
