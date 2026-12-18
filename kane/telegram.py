@@ -103,7 +103,7 @@ async def _handle(update: dict) -> None:
         await send_text(chat_id, chat_id)  # so a new seller can tell staff which id to allow
         return
     from . import ops
-    if ops.is_ops_chat(chat_id) and (inb.text or "").startswith("/"):
+    if ops.is_ops_chat(chat_id) and ops.is_ops_command(inb.text or ""):
         await send_text(chat_id, await ops.command(inb.text or ""))
         return
     await conversation.handle_inbound(inb)

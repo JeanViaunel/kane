@@ -26,6 +26,16 @@ CHECK_MINUTES = 5
 LOGIN_MINUTES = 10
 
 
+# Commands the ops chat understands. Anything else from that chat (the / menu, a sale) goes to Kanè as usual,
+# because the owner's chat is often a seller chat too.
+COMMANDS = {"/ops", "/stats", "/admin", "/invite", "/codes", "/endcode", "/mode", "/rules", "/hold"}
+
+
+def is_ops_command(text: str) -> bool:
+    parts = text.strip().split()
+    return bool(parts) and parts[0].lower().split("@")[0] in COMMANDS
+
+
 def is_ops_chat(chat_id: str) -> bool:
     ops = get_settings().ops_telegram_chat_id.strip()
     return bool(ops) and str(chat_id) == ops
@@ -323,7 +333,8 @@ async def use_login(conn, token: str) -> bool:
 # ---------------------------------------------------------------------------
 # Commands from the ops chat
 
-HELP = """Kanè ops commands
+HELP = """Kanè ops commands (the / menu and sales still work in this chat)
+/ops  this list
 /stats  today's numbers now
 /admin  a sign-in link for the admin page (works once, for 10 minutes)
 /invite <where> [uses] [days]  a new invite code, e.g. /invite Mache Kafou 20 14
