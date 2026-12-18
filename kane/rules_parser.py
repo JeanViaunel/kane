@@ -47,7 +47,10 @@ RANGE_WORDS = [
 
 def _prep(text: str) -> str:
     """Normalize, fix spellings, split '100g' / '100goud' / '50$', convert number words."""
-    s = re.sub(r"[,;\n]+", " zzsep ", text.lower())
+    s = text.lower()
+    while re.search(r"\d,\d{3}\b", s):
+        s = re.sub(r"(\d),(\d{3})\b", r"\1\2", s)  # 1,200 -> 1200 (before commas become separators)
+    s = re.sub(r"[,;\n]+", " zzsep ", s)
     s = re.sub(r"(\d)\s*\$", r"\1 $", s)
     s = re.sub(r"\$\s*(\d)", r"$ \1", s)
     s = norm_word(s)

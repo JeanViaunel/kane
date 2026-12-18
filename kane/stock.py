@@ -96,7 +96,9 @@ async def last_purchase(conn, seller_id) -> dict | None:
 
 async def void_purchase(conn, purchase_id) -> None:
     await conn.execute("update purchases set status='voided' where id=%s", (purchase_id,))
-    await conn.execute("delete from supplier_entries where purchase_id=%s", (purchase_id,))
+    await conn.execute("delete from supplier_entries where purchase_id=%s and kind='purchase'", (purchase_id,))
+    # A debt said on its own and later linked to this purchase stays: she still owes it.
+    await conn.execute("update supplier_entries set purchase_id=null where purchase_id=%s", (purchase_id,))
 
 
 async def purchase_items(conn, purchase_id) -> list[dict]:

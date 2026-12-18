@@ -15,13 +15,13 @@ from . import catalog as C
 from . import clock, market, rates, sol as solmod, stock, suppliers
 from .config import get_settings
 from .db import fetchall, fetchone, fetchval
-from .ledger import fmt_amount, item_text, local_now, tz_of
-from .normalize import money, resolve_currency, to_htg
+from .ledger import fmt_amount, item_text, local_now, occurred_at_from_hint, tz_of
+from .normalize import currency_in_text, money, resolve_currency, to_htg
 from .questions import range_bounds, range_name
 from .report import day_label
 from .rules_parser import _prep
 from .schema import ParseResult, Question
-from .tools_parser import FREQ_WORDS
+from .tools_parser import (_CREDIT_ONLY, DAY_PHRASE, FREQ_WORDS, day_answer, is_pronoun_supplier, price_answer)
 
 LOAN_DAYS = 30
 INTENTS = {"profit", "who_i_owe", "supplier_balance", "cost_lookup"}
@@ -39,6 +39,14 @@ def _htg(turn, amount: float, currency_raw: str | None) -> float:
 
 def _amt(turn, htg: float) -> str:
     return fmt_amount(htg, turn.seller)
+
+
+def _said_as(turn, amount: float, currency_raw: str | None) -> str:
+    """' (400 dola ayisyen)' when she said the amount in another currency than the one she counts in."""
+    cur, _ = resolve_currency(currency_raw, turn.seller["currency_default"], turn.seller.get("dola_means"))
+    if cur == (turn.seller.get("currency_default") or "HTG"):
+        return ""
+    return f" ({money(amount)} {C.word(C.CURRENCY_NAMES[cur])})"
 
 
 def _unit_name(u: str | None) -> str:
@@ -63,8 +71,17 @@ def _day_words(d: date, seller: dict) -> str:
 # ---------------------------------------------------------------------------
 # Pending answers handled before parsing
 
-PENDING_KINDS = {"purchase_factor": 24, "purchase_supplier": 24, "purchase_amount": 24, "sol_setup": 24,
-                 "loan_consent": 2}
+PENDING_KINDS = {"purchase_factor": 24, "purchase_supplier": 24, "purchase_amount": 24, "purchase_link_debt": 24,
+                 "sol_setup": 24, "loan_consent": 2}
+# Questions about one purchase: a day ('samdi pase') answers none of them but dates the purchase.
+PURCHASE_KINDS = ("purchase_amount", "purchase_supplier", "purchase_link_debt")
+# A supplier debt said this recently may be the price of a purchase said next ('m dwe Tipye 400' / 'm achte let nan men l').
+LINK_WINDOW = timedelta(hours=2)
+async def _redate_purchase(turn, purchase_id, hint: str) -> None:
+    when = occurred_at_from_hint(hint, turn.seller)
+    await turn.conn.execute("update purchases set occurred_at=%s where id=%s", (when, purchase_id))
+    day = when.astimezone(tz_of(turn.seller)).date()
+    await turn.say(C.t("purchase_date_saved", day=_day_words(day, turn.seller)))
 
 
 async def handle_pending(turn) -> bool:
@@ -81,13 +98,32 @@ async def handle_pending(turn) -> bool:
             await _save_factor(turn, payload, float(nums[0]), d)
             return True
         return False
+    if kind in PURCHASE_KINDS and payload.get("purchase_id") and (hint := day_answer(turn.text)):
+        # Not an answer to the question, but part of the same purchase: date it, then ask again.
+        await _redate_purchase(turn, payload["purchase_id"], hint)
+        await turn.say(payload.get("q") or C.t("ask_purchase_amount"))
+        return True
+    if kind == "purchase_link_debt":
+        return await _link_answer(turn, payload, d)
     if kind == "purchase_amount":
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)(?: ([a-z$]+))?", d.strip())
-        if m:
-            htg = _htg(turn, float(m.group(1)), m.group(2))
+        got = price_answer(d)
+        if got:
+            amount, cur, credit = got
+            hint = re.search(DAY_PHRASE, d)
+            if hint:
+                await turn.conn.execute("update purchases set occurred_at=%s where id=%s",
+                                        (occurred_at_from_hint(hint.group(0), turn.seller), payload["purchase_id"]))
+            if credit:
+                await turn.conn.execute("update purchases set on_credit=true where id=%s", (payload["purchase_id"],))
+            htg = _htg(turn, amount, cur)
             await cv.clear_pending(turn)
             await stock.set_purchase_total(turn.conn, payload["purchase_id"], htg)
             await _after_purchase_total(turn, payload["purchase_id"])
+            return True
+        if re.fullmatch(r"(?:" + _CREDIT_ONLY[3:-3] + r")", " ".join(d.split())):
+            # 'a kredi', 'm dwe l': not paid yet, but the price is still missing.
+            await turn.conn.execute("update purchases set on_credit=true where id=%s", (payload["purchase_id"],))
+            await cv.ask(turn, "purchase_amount", payload, C.t("ask_purchase_amount_credit"))
             return True
         return False
     if kind == "purchase_supplier":
@@ -128,9 +164,28 @@ async def handle_purchase(turn, r: ParseResult) -> None:
         await turn.say(C.t("purchase_unclear"))
         return
     seller = turn.seller
-    sup = await suppliers.find_or_create(turn.conn, seller["id"], p.supplier_raw) if p.supplier_raw else None
+    said = currency_in_text(turn.text or "")
+    if said and (p.total_amount is not None or any(it.line_amount for it in p.items)):
+        p = p.model_copy(update={"currency_raw": said})
+    pronoun = is_pronoun_supplier(p.supplier_raw)
+    if pronoun:
+        # 'nan men l' (from him/her): the supplier named in the messages just before, if any.
+        p = p.model_copy(update={"supplier_raw": None})
+        sup = await _recent_supplier(turn.conn, seller["id"])
+    else:
+        sup = await suppliers.find_or_create(turn.conn, seller["id"], p.supplier_raw) if p.supplier_raw else None
+    debt = await _recent_debt(turn.conn, seller["id"], sup["id"]) if sup and p.paid_now is None else None
     rec = await stock.record_purchase(turn.conn, seller, turn.msg_id, p, sup["id"] if sup else None)
     pur, items = rec["purchase"], rec["items"]
+    if debt and (rec["total"] is None or abs(rec["total"] - float(debt["amount"])) < 0.01):
+        # Split messages: 'm dwe Tipye 400 dola' then 'm achte 1 kès lèt nan men l'. Ask, don't assume.
+        rb = stock.purchase_readback(items, None, seller)
+        await turn.say(C.t("purchase_ack_from", readback=rb, supplier=sup["name_raw"]))
+        await cv.ask(turn, "purchase_link_debt",
+                     {"purchase_id": str(pur["id"]), "entry_id": str(debt["id"]), "amount": float(debt["amount"])},
+                     C.t("ask_purchase_link_debt", readback=rb, supplier=sup["name_raw"],
+                         amount=_amt(turn, float(debt["amount"]))))
+        return
     rb = stock.purchase_readback(items, rec["total"], seller)
     lines = [C.t("purchase_ack_from", readback=rb, supplier=sup["name_raw"]) if sup else C.t("purchase_ack", readback=rb)]
     if rec["owed"] is not None and sup:
@@ -147,6 +202,84 @@ async def handle_purchase(turn, r: ParseResult) -> None:
                      C.t("ask_purchase_supplier"))
         return
     await _maybe_ask_factor(turn, items)
+
+
+async def _recent_debt(conn, seller_id, supplier_id) -> dict | None:
+    """The supplier debt said in the last two hours that no purchase explains yet."""
+    return await fetchone(conn, """
+        select e.* from supplier_entries e
+        where e.seller_id=%s and e.supplier_id=%s and e.kind='debt' and e.purchase_id is null and e.created_at > %s
+        order by e.created_at desc limit 1""", (seller_id, supplier_id, clock.now() - LINK_WINDOW))
+
+
+async def _recent_supplier(conn, seller_id) -> dict | None:
+    """Who 'him/her' is: the supplier of the last debt, payment or purchase in the last two hours."""
+    return await fetchone(conn, """
+        select s.* from suppliers s join (
+            select supplier_id, created_at from supplier_entries where seller_id=%s and created_at > %s
+            union all
+            select supplier_id, created_at from purchases
+            where seller_id=%s and supplier_id is not null and status='active' and created_at > %s
+        ) x on x.supplier_id = s.id
+        order by x.created_at desc limit 1""",
+                          (seller_id, clock.now() - LINK_WINDOW, seller_id, clock.now() - LINK_WINDOW))
+
+
+async def _link_answer(turn, payload: dict, d: str, decision: bool | None = None) -> bool:
+    """'Se pou lèt sa a ou dwe Tipye 2,000 goud?' Yes: the debt is this purchase on credit. No: ask the price."""
+    cv = _conv()
+    pid = payload["purchase_id"]
+    if decision is None:
+        decision = True if cv._yes(turn.text) else False if cv._no(turn.text) else None
+    if decision is True:
+        await cv.clear_pending(turn)
+        amount = float(payload["amount"])
+        await turn.conn.execute("update purchases set on_credit=true, paid_now=null where id=%s", (pid,))
+        await stock.set_purchase_total(turn.conn, pid, amount)
+        await turn.conn.execute("update supplier_entries set purchase_id=%s where id=%s", (pid, payload["entry_id"]))
+        pur = await fetchone(turn.conn, "select * from purchases where id=%s", (pid,))
+        items = await stock.purchase_items(turn.conn, pid)
+        sup = await fetchone(turn.conn, "select * from suppliers where id=%s", (pur["supplier_id"],))
+        lines = [C.t("purchase_linked", readback=stock.purchase_readback(items, amount, turn.seller),
+                     supplier=sup["name_raw"], balance=_amt(turn, await suppliers.balance(turn.conn, sup["id"])))]
+        lines += await _memory_lines(turn, pid, items)
+        await turn.say("\n".join(lines))
+        await _maybe_ask_factor(turn, items)
+        return True
+    if decision is False:
+        await cv.ask(turn, "purchase_amount", {"purchase_id": pid}, C.t("ask_purchase_amount_separate"))
+        return True
+    got = price_answer(d)
+    if got:
+        # A price instead of yes/no: it is a separate purchase at that price.
+        amount, cur, credit = got
+        await cv.clear_pending(turn)
+        if credit:
+            await turn.conn.execute("update purchases set on_credit=true where id=%s", (pid,))
+        await stock.set_purchase_total(turn.conn, pid, _htg(turn, amount, cur))
+        await _after_purchase_total(turn, pid)
+        return True
+    return False
+
+
+async def link_decision(turn, yes: bool) -> None:
+    """Yes or no to the link question, when the model read the answer (e.g. 'wi se pou li')."""
+    await _link_answer(turn, turn.pending["payload"] or {}, "", yes)
+
+
+async def reask(turn) -> bool:
+    """An answer that fits none of the expected forms: ask again in other words, never just 'thanks'."""
+    p = turn.pending
+    if not p or p["kind"] not in PENDING_KINDS:
+        return False
+    kind, payload = p["kind"], p["payload"] or {}
+    if kind == "purchase_amount":
+        await turn.say(C.t("reask_purchase_amount"))
+    elif kind == "purchase_link_debt":
+        await turn.say(C.t("reask_yes_no", q=payload.get("q", "")))
+    else:
+        await turn.say(C.t("reask_generic", q=payload.get("q", "")))
+    return True
 
 
 async def _after_purchase_total(turn, purchase_id) -> None:
@@ -270,17 +403,19 @@ async def handle_supplier(turn, r: ParseResult) -> None:
     if a.amount is None:
         await turn.say(C.t("rephrase"))
         return
-    htg = _htg(turn, a.amount, a.currency_raw)
+    cur_raw = currency_in_text(turn.text or "") or a.currency_raw     # her own words first: '$400 ayisyen'
+    htg = _htg(turn, a.amount, cur_raw)
     sup = await suppliers.find_or_create(conn, sid, a.supplier_raw)
     name = sup["name_raw"]
     if a.action == "debt":
         await suppliers.add(conn, sid, sup["id"], "debt", htg, turn.msg_id)
         bal = await suppliers.balance(conn, sup["id"])
-        await turn.say(C.t("supplier_debt", supplier=name, amount=_amt(turn, htg), balance=_amt(turn, bal)))
+        await turn.say(C.t("supplier_debt", supplier=name, amount=_amt(turn, htg) + _said_as(turn, a.amount, cur_raw),
+                           balance=_amt(turn, bal)))
         return
     # payment, maybe "2000 sou 5000": she paid 2000 of a 5000 bill
     if a.of_total:
-        total = _htg(turn, a.of_total, a.currency_raw)
+        total = _htg(turn, a.of_total, cur_raw)
         bal = await suppliers.balance(conn, sup["id"])
         if bal < total:
             await suppliers.add(conn, sid, sup["id"], "adjustment", total - max(bal, 0), turn.msg_id)

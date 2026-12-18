@@ -84,6 +84,8 @@ _FUSED_UNITS = {**{k: v for k, v in UNITS.items() if k in ("en", "youn", "de", "
                 "eyen": 1, "teyen": 1, "dis": 10, "onz": 11, "douz": 12, "trez": 13, "katoz": 14, "kenz": 15, "sez": 16,
                 "dizet": 17, "disset": 17, "dizuit": 18, "diznef": 19}
 
+_FUSED_HUNDREDS = {"de": 2, "twa": 3, "kat": 4, "senk": 5, "sis": 6, "set": 7, "uit": 8, "wit": 8, "nef": 9}
+
 
 def word_value(w: str) -> int | None:
     """Value of one number word, or None. Handles hyphenated and fused forms."""
@@ -96,6 +98,9 @@ def word_value(w: str) -> int | None:
             rest = w[len(prefix):]
             if rest in _FUSED_UNITS:
                 return tens + _FUSED_UNITS[rest]
+    # Fused hundreds: 'desan' = 200, 'senksan' = 500, 'nefsan' = 900.
+    if w.endswith("san") and w[:-3] in _FUSED_HUNDREDS:
+        return _FUSED_HUNDREDS[w[:-3]] * 100
     return None
 
 
@@ -182,6 +187,8 @@ UNIT_WORDS = {
     "boutey": "boutey", "boutèy": "boutey", "bouteille": "boutey", "bottle": "boutey",
     "pake": "pake", "paquet": "pake", "pack": "pake", "pakè": "pake",
     "gode": "gode", "godet": "gode", "cup": "gode",
+    "kes": "kes", "kès": "kes", "caisse": "kes", "case": "kes", "crate": "kes",
+    "bwat": "bwat", "boite": "bwat", "box": "bwat", "douzen": "douzen", "douzèn": "douzen", "douzaine": "douzen", "dozen": "douzen",
     "unit": "unit", "inite": "unit", "pyes": "unit", "pye": "unit", "pièce": "unit",
 }
 
@@ -198,13 +205,39 @@ def currency_of(raw: str | None) -> str | None:
     if not raw:
         return None
     w = norm_word(raw).replace("  ", " ")
-    if w in USD_WORDS or "ameriken" in w or "meriken" in w or w.startswith("us"):
+    words = w.replace("$", " $ ").split()
+    if (w in USD_WORDS or "ameriken" in w or "meriken" in w or w.startswith("us")
+            or any(x in ("us", "usd", "american", "americain", "americains") for x in words)):
         return "USD"
-    if w in HTD_WORDS or w.startswith("dola") or raw.strip() == "$":
-        return "HTD"
-    if w in HTG_WORDS or w.startswith("goud"):
+    if any(x in HTG_WORDS or x.startswith("goud") for x in words):
         return "HTG"
+    if (w in HTD_WORDS or w.startswith("dola") or raw.strip() == "$" or "$" in words
+            or any(x in ("ayisyen", "ayitien", "ayiti", "haitian", "haitien", "haitiens", "ht$", "htd") for x in words)):
+        return "HTD"
     return None
+
+
+def currency_in_text(text: str) -> str | None:
+    """The currency words a message itself uses around its amounts ('$400 ayisyen' -> '$ ayisyen'), or None.
+
+    A safety net for when a parser drops the currency word: None when the message mixes goud with dollars.
+    """
+    n = norm_word(text)
+    if not re.search(r"\d", n):
+        return None
+    found = []
+    for m in re.finditer(r"\$|\b(?:dola(?: ameriken| meriken| ayisyen| us)?|ayisyen|ameriken|meriken|usd|goud|gourdes?|htg)\b|"
+                         r"(?<=\d)\s*us\b|\bus\s*(?=\$?\s*\d)", n):
+        w = m.group(0).strip()
+        if w and w not in found:
+            found.append(w)
+    if not found:
+        return None
+    joined = " ".join(found)
+    kinds = {currency_of(w) for w in found} - {None}
+    if "HTG" in kinds and len(kinds | {currency_of(joined)}) > 1:
+        return None
+    return joined if currency_of(joined) else None
 
 
 _CURRENCY_ANSWER = re.compile(r"(?:(?:non|no|wi|ui|yes|oui|men|se|an|it s|its|in|en|c est|c etait|te|was|it was|i meant|mwen vle di) )*"
@@ -237,6 +270,8 @@ def resolve_currency(currency_raw: str | None, currency_default: str, dola_means
     if cur is None:
         return currency_default, False
     if cur == "HTD":
+        if re.search(r"\b(ayisyen|ayitien|ayiti|haitian|haitien|haitiens|htd)\b|ht\$", norm_word(currency_raw)):
+            return "HTD", False                       # 'dola ayisyen', '$ ayisyen': said outright, nothing to guess
         if currency_default == "USD":
             return "USD", False
         if dola_means:

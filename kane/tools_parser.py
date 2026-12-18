@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import re
 
+from .normalize import norm_word
 from .schema import Item, MarketAct, ParseResult, Purchase, Question, Settings, SolAct, SupplierAct
 
 CUR = r"(?: (goud|g|htg|dola(?: ameriken| ayisyen)?|\$|us|usd))?"
+# A sign before the number and a word after it: '$ 400 ayisyen', '$ 50 us'. Group 1 = sign, 2 = number, 3 = word.
+PRE_NUM = r"(\$ )?(\d+(?:\.\d+)?)(?: (goud|g|htg|dola(?: ameriken| ayisyen| meriken)?|\$|us|usd|ayisyen|ayitien|ameriken|meriken))?"
 NUM = r"(\d+(?:\.\d+)?)"
 ME = r"(?:m|mwen|mw|i|moi|j'ai|j ai|je|j)"
 NAME = r"([a-z][a-z' ]{0,30}?)"
@@ -24,6 +27,14 @@ NOT_A_NAME = {"m", "mwen", "i", "nan", "sol", "pou", "yon", "1", "li", "l", "w",
 
 BOUGHT = r"(?:achte|achete|achtey|bought|buy|purchased|pran machandiz|fe pwovizyon)"
 FROM = r"\b(?:nan men|lakay|kay|bo kote|bo|from|chez|nan)\s+([a-z][a-z' ]{0,30}?)\s*$"
+# 'from him/her': the supplier is someone named just before ('m dwe Tipye 400' then 'm achte let nan men l').
+FROM_PRONOUN = (r"\b(?:nan men ?(?:l|li|li a)|nan menl|nan menli|lakay (?:l|li)|kay (?:l|li)|bo kote (?:l|li)|bo (?:l|li)|"
+                r"from (?:him|her|them)|chez (?:lui|elle)|avec (?:lui|elle)|aupres de (?:lui|elle))\s*$")
+PRONOUN_SUPPLIER = "li"
+# 'samdi pase', 'ye', 'last saturday': when the purchase happened.
+DAY_PHRASE = (r"\b(?:(?:samdi|dimanch|lendi|madi|mekredi|jedi|vandredi|saturday|sunday|monday|tuesday|wednesday|thursday|friday)"
+              r"(?: pase| ki sot pase| dènye| denye)?|last (?:saturday|sunday|monday|tuesday|wednesday|thursday|friday)|"
+              r"avanye|avan ye|ye|aye|yesterday|hier)\b")
 PAID_PART = r"\b(?:m|mwen|i)?\s*(?:bay|peye|paid|pay|avanse|avans)\s+" + NUM + CUR + r"\b"
 ON_CREDIT = r"\b(a kredi|kredi|on credit|credit|pa peye|poko peye|not paid|ap peye l apre|m ap peye apre)\b"
 
@@ -163,21 +174,70 @@ def _he_not_me(d: str) -> bool:
     w = d.split()
     return len(w) > 1 and w[0] == "i" and w[1] in KREYOL_VERBS
 
+def _cur_words(sign: str | None, word: str | None) -> str | None:
+    """'$' + 'ayisyen' -> '$ ayisyen' (Haitian dollars); '$' alone -> '$'; neither -> None."""
+    parts = [x.strip() for x in (sign, word) if x and x.strip()]
+    return " ".join(parts) or None
+
+
+def is_pronoun_supplier(raw: str | None) -> bool:
+    """'li', 'l', 'him', 'menl': the purchase names its supplier only as 'him/her'."""
+    return bool(raw) and raw.strip().lower() in {"li", "l", "menl", "men l", "men li", "him", "her", "them", "lui", "elle"}
+
+
+# Words around a price answer: 'm peye 1500', 'li koute 1500', 'se 1500 an tout'.
+_PRICE_FILLER = (r"\b(?:m|mwen|mw|i|li|l|j ai|je|j|it|sa|se|pou|for|total|an tout|in total|en tout|tout|te|t|"
+                 r"peye|paid|pay|paye|payer|koute|cost|costs|coute|kob|lajan|pri a|pri|price|prix|was|c etait)\b")
+_CREDIT_ONLY = ON_CREDIT[:-3] + r"|m dwe l|m dwe li|mwen dwe l|mwen dwe li|i owe (?:him|her)|je (?:lui )?dois)\b"
+
+
+def price_answer(d: str) -> tuple[float, str | None, bool] | None:
+    """(amount, currency words, on credit) from an answer to 'How much did you pay?'.
+
+    '1500', '1,500', '1 500', 'mil senksan', 'm peye 1500', '$ 300 ayisyen', '1500 a kredi'. d is _prep(text) without zzsep.
+    """
+    s = re.sub(DAY_PHRASE, " ", d)
+    credit = bool(re.search(_CREDIT_ONLY, s))
+    s = re.sub(_CREDIT_ONLY, " ", s)
+    s = " ".join(re.sub(_PRICE_FILLER, " ", s).split())
+    s = re.sub(r"^(\$ )?(\d{1,3}) (\d{3})\b", r"\1\2\3", s)       # '1 500' -> '1500'
+    m = re.fullmatch(PRE_NUM, s)
+    if not m or float(m.group(2)) <= 0:
+        return None
+    return float(m.group(2)), _cur_words(m.group(1), m.group(3)), credit
+
+
+def day_answer(text: str) -> str | None:
+    """'samdi pase', 'se samdi', 'it was last saturday': the day a purchase happened, when that is all the message says."""
+    n = " ".join(re.sub(r"[^\w$ ]+", " ", norm_word(text)).split())
+    m = re.fullmatch(r"(?:(?:se|sa te|li te|m te achte l|m achte l|it was|i bought it|c etait|le) )?(" + DAY_PHRASE + r")(?: a| la| an)?", n)
+    return m.group(1) if m else None
+
+
 def purchase(n: str, d: str, sale_parser) -> ParseResult | None:
     """'m achte 1 sak diri 3500', 'achte 2 galon lwil 1200 nan men Jo', 'bought 1 sack rice 3500 on credit'."""
     if _he_not_me(d):
         return None
-    m = re.match(r"^(?:(?:" + ME + r") (?:te |fek |fenk |sot )?)?" + BOUGHT + r"\b\s*(.*)$", d) or \
+    m = re.match(r"^(?:(?:" + ME + r") (?:te |t |te fek |t fek |fek |fenk |sot |te sot )?)?" + BOUGHT + r"\b\s*(.*)$", d) or \
         re.match(r"^(?:acha|stock|restock|pwovizyon)\s*:?\s+(.*)$", d)
     if not m:
         return None
     body = m.group(1)
+    time_hint = None
+    dm = re.search(DAY_PHRASE, body)
+    if dm:
+        time_hint = dm.group(0)
+        body = " ".join((body[:dm.start()] + " " + body[dm.end():]).split())
     on_credit = False
     if re.search(ON_CREDIT, body):
         on_credit = True
         body = " ".join(re.sub(ON_CREDIT, " ", body).split())
     supplier = None
-    sm = re.search(FROM, body)
+    pm0 = re.search(FROM_PRONOUN, body)
+    if pm0:
+        supplier = PRONOUN_SUPPLIER
+        body = body[:pm0.start()].strip()
+    sm = re.search(FROM, body) if supplier is None else None
     if sm and _clean_name(sm.group(1)):
         supplier = _clean_name(sm.group(1))
         body = body[:sm.start()]
@@ -195,7 +255,8 @@ def purchase(n: str, d: str, sale_parser) -> ParseResult | None:
     if parsed is None or not parsed.sales:
         if re.search(r"\d", body):
             return None
-        return ParseResult(type="purchase", confidence=0.6, purchase=Purchase(supplier_raw=supplier),
+        return ParseResult(type="purchase", confidence=0.6,
+                           purchase=Purchase(supplier_raw=supplier, on_credit=on_credit, time_hint=time_hint),
                            clarification_needed=None)
     sales = parsed.sales
     items: list[Item] = [it for s in sales for it in s.items]
@@ -210,7 +271,7 @@ def purchase(n: str, d: str, sale_parser) -> ParseResult | None:
     return ParseResult(type="purchase", confidence=conf, purchase=Purchase(
         items=items, total_amount=total, currency_raw=next((s.currency_raw for s in sales if s.currency_raw), None),
         supplier_raw=supplier, on_credit=on_credit, paid_now=paid_now if on_credit else None,
-        time_hint=next((s.time_hint for s in sales if s.time_hint), None)))
+        time_hint=time_hint or next((s.time_hint for s in sales if s.time_hint), None)))
 
 
 def supplier(n: str, d: str) -> ParseResult | None:
@@ -226,10 +287,11 @@ def supplier(n: str, d: str) -> ParseResult | None:
         return ParseResult(type="supplier", confidence=0.93,
                            supplier=SupplierAct(action="clear", supplier_raw=_clean_name(m.group(1))))
     # 'm dwe Madan Jak 3000', 'i owe Jo 500'
-    m = re.match(r"^" + ME + r" (?:dwe|owe|doit|dois|dois a|dwe ankò) " + NAME + r" " + NUM + CUR + r"(?: (?:pou|for) .*)?$", d)
+    m = re.match(r"^" + ME + r" (?:dwe|owe|doit|dois|dois a|dwe ankò) " + NAME + r" " + PRE_NUM + r"(?: (?:pou|for) .*)?$", d)
     if m and _clean_name(m.group(1)):
         return ParseResult(type="supplier", confidence=0.93, supplier=SupplierAct(
-            action="debt", supplier_raw=_clean_name(m.group(1)), amount=_num(m.group(2)), currency_raw=m.group(3)))
+            action="debt", supplier_raw=_clean_name(m.group(1)), amount=_num(m.group(3)),
+            currency_raw=_cur_words(m.group(2), m.group(4))))
     # 'm peye Madan Jak 2000', 'm bay Madan Jak 2000 sou 5000', 'i paid Jo 500'
     m = re.match(r"^" + ME + r" (?:peye|bay|remet|paid|pay|gave|give|voye bay) " + NAME + r" " + NUM + CUR +
                  r"(?: (?:sou|of|on|from) " + NUM + CUR + r")?$", d)

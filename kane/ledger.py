@@ -58,6 +58,11 @@ def _f(v: Any) -> float | None:
     return None if v is None else float(v)
 
 
+WEEKDAYS = {"lendi": 0, "monday": 0, "lundi": 0, "madi": 1, "tuesday": 1, "mardi": 1, "mekredi": 2, "wednesday": 2,
+            "mercredi": 2, "jedi": 3, "thursday": 3, "jeudi": 3, "vandredi": 4, "friday": 4, "vendredi": 4,
+            "samdi": 5, "saturday": 5, "samedi": 5, "dimanch": 6, "sunday": 6, "dimanche": 6}
+
+
 def occurred_at_from_hint(hint: str | None, seller: dict) -> datetime:
     now_local = local_now(seller)
     h = norm_word(hint or "")
@@ -65,6 +70,17 @@ def occurred_at_from_hint(hint: str | None, seller: dict) -> datetime:
         return clock.now()
     if h in ("ye", "aye", "yesterday", "hier"):
         return (now_local - timedelta(days=1)).astimezone(ZoneInfo("UTC"))
+    if h in ("avanye", "avan ye", "day before yesterday", "avant hier", "avant-hier"):
+        return (now_local - timedelta(days=2)).astimezone(ZoneInfo("UTC"))
+    words = h.replace("-", " ").split()
+    day = next((WEEKDAYS[w] for w in words if w in WEEKDAYS), None)
+    if day is not None:
+        # The last such day: on a Friday 'samdi' is 6 days back; 'samdi pase' on a Saturday is a week back.
+        back = (now_local.weekday() - day) % 7
+        if back == 0 and any(w in ("pase", "last", "dernier", "denye") for w in words):
+            back = 7
+        target = (now_local - timedelta(days=back)).replace(hour=12, minute=0, second=0, microsecond=0)
+        return min(target, now_local).astimezone(ZoneInfo("UTC"))
     if "maten" in h or "morning" in h:
         target = now_local.replace(hour=9, minute=0, second=0, microsecond=0)
         return min(target, now_local).astimezone(ZoneInfo("UTC"))

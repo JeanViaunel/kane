@@ -33,7 +33,7 @@ TELEGRAM_BUTTONS = [["total", "semen"], ["kredi", "top"], ["rapo", "to"], ["lang
 # Open question -> the answers offered as buttons (Kreyòl, English, French). Each must work when typed too.
 _YES_NO = (["Wi", "Non"], ["Yes", "No"], ["Oui", "Non"])
 ANSWERS: dict[str, tuple[list[str], list[str], list[str]]] = {
-    "clarify": _YES_NO, "customer_match": _YES_NO, "dola_check": _YES_NO, "voice_confirm": _YES_NO, "signup_consent": _YES_NO,
+    "clarify": _YES_NO, "customer_match": _YES_NO, "purchase_link_debt": _YES_NO, "dola_check": _YES_NO, "voice_confirm": _YES_NO, "signup_consent": _YES_NO,
     "signup_profile": (["Kreyòl", "Français", "English"],) * 3,
     "signup_currency": (["Goud", "Dola ayisyen"], ["Gourdes", "Haitian dollars"], ["Gourdes", "Dollars haïtiens"]),
     "signup_time": (["6è", "7è", "8è"], ["6pm", "7pm", "8pm"], ["18h", "19h", "20h"]),
@@ -343,6 +343,18 @@ CATALOG: dict[str, tuple[str, str]] = {
     "purchase_unclear": ("M pa konprann acha sa a. Ekri l konsa: \"m achte 1 sak diri 3500\".",
                          "I didn't understand that purchase. Write it like this: \"bought 1 sack rice 3500\"."),
     "ask_purchase_amount": ("Konbyen ou peye pou li?", "How much did you pay for it?"),
+    "ask_purchase_amount_separate": ("Dakò, se 2 bagay apa. Konbyen ou peye pou acha sa a?",
+                                     "OK, those are separate. How much did you pay for this purchase?"),
+    "ask_purchase_amount_credit": ("Dakò, a kredi. Konbyen li koute?", "OK, on credit. How much does it cost?"),
+    "reask_purchase_amount": ("M pa konprann pri a. Konbyen ou peye pou acha sa a? Ekri yon chif, pa egzanp \"1500\" oswa \"$300 ayisyen\".",
+                              "I didn't get the price. How much did you pay for this purchase? Write a number, for example \"1500\" or \"$300 Haitian\"."),
+    "ask_purchase_link_debt": ("Èske {amount} ou dwe {supplier} la se pou acha sa a ({readback})? Reponn WI oswa NON.",
+                               "Is the {amount} you owe {supplier} for this purchase ({readback})? Reply YES or NO."),
+    "purchase_linked": ("Dakò ✓ {readback}, a kredi nan men {supplier}. Total ou dwe l: {balance}.",
+                        "OK ✓ {readback}, on credit from {supplier}. Total you owe them: {balance}."),
+    "purchase_date_saved": ("Dakò ✓ M mete acha a pou {day}.", "OK ✓ I dated the purchase {day}."),
+    "reask_yes_no": ("M pa t konprann. {q}", "I didn't understand. {q}"),
+    "reask_generic": ("M pa t konprann repons lan. {q}", "I didn't understand that answer. {q}"),
     "ask_purchase_supplier": ("Nan men ki moun ou achte l a kredi a?", "Who did you buy it from on credit?"),
     "ask_factor": ("Yon {bulk} {product} bay konbyen {sunit}?", "How many {sunit} of {product} are in one {bulk}?"),
     "factor_saved": ("Dakò ✓ 1 {bulk} {product} = {factor} {sunit}. Chak {sunit} koute w {cost}.",

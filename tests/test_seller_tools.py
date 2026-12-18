@@ -144,6 +144,54 @@ async def test_customer_is_not_a_supplier(chat):
     assert "Jan owes you" in r or "owes you 100" in r
 
 
+async def _last_purchase() -> dict:
+    async with transaction() as conn:
+        return await fetchone(conn, "select * from purchases order by created_at desc limit 1")
+
+
+async def test_split_messages_link_purchase_to_debt(chat):
+    # One purchase told in three messages: the debt, the goods "from him", then the day.
+    r = await chat.say("Mw dwe Tipye $400 ayisyen")
+    assert "you owe Tipye 2,000 gourdes (400 Haitian dollars)" in r
+    r = await chat.say("Mw t achete yon kes let nan menl")
+    assert "from Tipye" in r and "Menl" not in r
+    assert "Is the 2,000 gourdes you owe Tipye for this purchase" in r
+    r = await chat.say("samdi pase")
+    assert "I dated the purchase" in r and "Saturday 19 December 2026" in r
+    assert "Is the 2,000 gourdes you owe Tipye for this purchase" in r      # asked again, not "Thanks"
+    r = await chat.say("wi")
+    assert "on credit from Tipye" in r and "Total you owe them: 2,000 gourdes" in r   # no second debt
+    pur = await _last_purchase()
+    assert float(pur["total_amount"]) == 2000 and pur["on_credit"]
+    assert pur["occurred_at"].astimezone(dt.timezone(dt.timedelta(hours=-5))).date() == dt.date(2026, 12, 19)
+    assert "Tipye: 2,000 gourdes" in await chat.say("ki moun m dwe")
+    # Cancelling the purchase leaves the debt she declared on its own.
+    await chat.say("anile denye acha a")
+    assert "Tipye: 2,000 gourdes" in await chat.say("ki moun m dwe")
+
+
+async def test_split_messages_not_linked(chat):
+    await chat.say("m dwe Tipye 500")
+    r = await chat.say("m achte 1 kes let nan men l")
+    assert "Is the 500 gourdes you owe Tipye" in r
+    r = await chat.say("non")
+    assert "those are separate" in r
+    r = await chat.say("m peye 1,500")
+    assert "1,500 gourdes" in r
+    assert "Tipye: 500 gourdes" in await chat.say("ki moun m dwe")
+
+
+async def test_price_answer_forms_and_reask(chat):
+    await chat.say("m achte 1 sak diri")
+    r = await chat.say("bagay sa a")
+    assert "Thanks" not in r and "How much did you pay for this purchase?" in r
+    r = await chat.say("mil senksan")
+    assert "1,500 gourdes" in r
+    await chat.say("m achte 1 galon lwil")
+    r = await chat.say("$300 ayisyen")
+    assert "1,500 gourdes" in r
+
+
 # ---------------------------------------------------------------------------
 # 4. Sòl tracker
 

@@ -230,6 +230,11 @@ def _short(text: str) -> str:
     return norm_word(text).strip(" .!?")
 
 
+# Polite words that are not an answer: they leave the open question for later instead of asking it again.
+_NOT_AN_ANSWER = {"mesi", "mesi anpil", "merci", "thanks", "thank you", "ok mesi", "bonjou", "bonswa", "hello", "hi",
+                  "salut", "bonjour", "bonsoir"}
+
+
 def _yes(text: str) -> bool:
     return _short(text) in YES
 
@@ -574,6 +579,10 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
         else:
             await _smalltalk(turn, "other_reply")
         return
+    if p and r.type == "other" and p["kind"] in tools_flow.PENDING_KINDS and _short(turn.text) not in _NOT_AN_ANSWER:
+        # Nothing Kanè can read, while its question is open: ask again rather than guess or chat.
+        if await tools_flow.reask(turn):
+            return
     if p and p["kind"] not in ("delete_confirm",):
         # A new message that is not an answer replaces the open question (one pending prompt per seller).
         await clear_pending(turn)
@@ -823,6 +832,12 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
             await tools_flow._make_loan_page(turn)
         else:
             await turn.say(C.t("loan_declined"))
+        return
+    if kind == "purchase_link_debt" and a in ("yes", "no"):
+        await tools_flow.link_decision(turn, a == "yes")
+        return
+    # Never drop an answer with "thanks": if it doesn't fit the open question, ask again in other words.
+    if await tools_flow.reask(turn):
         return
     await clear_pending(turn)
     await turn.say(C.t("clarify_ok"))
