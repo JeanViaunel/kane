@@ -161,6 +161,8 @@ CATALOG: dict[str, tuple[str, str]] = {
     ),
     "signup_reask": ("Anrejistre ✓ {readback}. Annou fini enskripsyon an:", "Got it ✓ {readback}. Let's finish signing up:"),
     "voice_retype": ("Dakò. Tanpri ekri vant lan, egzanp: \"2 diri 60\".", "OK. Please type the sale, for example: \"2 rice 60\"."),
+    "voice_too_long": ("Mesaj vokal sa a twò long. Voye yon ki pi kout, oswa ekri l.",
+                       "That voice note is too long. Please send a shorter one, or type it."),
     "voice_retype_answer": ("Dakò. Tanpri ekri repons lan.", "OK. Please type your answer."),
     "voice_type_yes": ("Pou konfime sa m tande a, tanpri ekri WI oswa NON.", "To confirm what I heard, please type YES or NO."),
     "voice_english": (

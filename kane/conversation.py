@@ -634,6 +634,9 @@ async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
     if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
         await turn.say(C.t("voice_later"))          # today's model budget is spent
         return
+    if stt.too_long_for_openai(audio):
+        await turn.say(C.t("voice_too_long"))       # said as it is, so she does not send the same long note again
+        return
     text, cost = await _transcribed(turn, audio, stt.transcribe_openai)
     if text is None or len(text) > get_settings().max_message_chars:
         await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost)]))

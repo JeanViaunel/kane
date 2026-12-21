@@ -29,6 +29,7 @@ FRENCH: dict[str, str] = {
     "processing_later": "Bien reçu. Je l'enregistre bientôt.",
     "signup_reask": "Enregistré ✓ {readback}. Terminons l'inscription :",
     "voice_retype": "D'accord. Écrivez la vente, par exemple : \"2 diri 60\".",
+    "voice_too_long": "Ce message vocal est trop long. Envoyez-en un plus court, ou écrivez-le.",
     "voice_retype_answer": "D'accord. Écrivez votre réponse, s'il vous plaît.",
     "voice_type_yes": "Pour confirmer ce que j'ai entendu, écrivez OUI ou NON, s'il vous plaît.",
     "voice_english": "Pour les messages vocaux, je ne comprends que l'anglais pour le moment. Parlez anglais, par exemple : \"I sold two rice for sixty\". Ou écrivez la vente.",

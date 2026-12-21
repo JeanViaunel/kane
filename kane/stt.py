@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 
 import httpx
@@ -130,27 +129,73 @@ def known_names(text: str, names: list[str]) -> str:
     return "".join(out) + text[pos:]
 
 
-async def transcribe_openai(audio: bytes) -> tuple[str | None, float]:
-    """(text, cost in USD). No text: too long, nothing said, or the service failed."""
-    if len(audio) > OPENAI_MAX_BYTES:
+def too_long_for_openai(audio: bytes | None) -> bool:
+    return bool(audio) and len(audio) > OPENAI_MAX_BYTES
+
+
+def ogg_seconds(audio: bytes) -> float | None:
+    """How long an Ogg Opus voice note is, read from the file itself: the position stamped on its last page,
+    counted at Opus's fixed 48,000 samples a second. None when the bytes are not Ogg."""
+    at = audio.rfind(b"OggS")
+    if at < 0 or len(audio) < at + 14:
+        return None
+    samples = int.from_bytes(audio[at + 6:at + 14], "little", signed=True)
+    return samples / 48000 if 0 < samples < 48000 * 3600 else None
+
+
+def audio_seconds(audio: bytes) -> float:
+    """The note's length for pricing when the service does not say. From the file when it can be read; else from
+    its size at the lowest bitrate voice notes are sent at, which errs on the side of counting too much."""
+    return ogg_seconds(audio) or len(audio) / 2000
+
+
+def openai_cost(usage: dict | None, audio: bytes) -> float:
+    """OpenAI reports usage either as a duration or as tokens. Only a duration was read before, so with tokens
+    every note was recorded as free and never counted toward the daily spend limits (review finding 28).
+    Voice is priced by the minute here whatever the answer says: by the reported seconds, else by the audio."""
+    seconds = (usage or {}).get("seconds") if isinstance(usage, dict) else None
+    try:
+        seconds = float(seconds) if seconds else 0.0
+    except (TypeError, ValueError):
+        seconds = 0.0
+    return (seconds or audio_seconds(audio)) / 60 * OPENAI_USD_PER_MINUTE
+
+
+async def transcribe_openai(audio: bytes, client: httpx.AsyncClient | None = None) -> tuple[str | None, float]:
+    """(text, cost in USD). No text: too long, nothing said, or the service failed. `client` is for tests."""
+    if too_long_for_openai(audio):
         return None, 0.0
     s = get_settings()
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=60)
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            r = await client.post(OPENAI_API, headers={"Authorization": f"Bearer {s.openai_api_key}"},
-                                  data={"model": s.openai_transcribe_model, "prompt": OPENAI_PROMPT,
-                                        "keywords[]": list(OPENAI_KEYWORDS)},
-                                  files={"file": ("voice.ogg", audio, "audio/ogg")})
-            r.raise_for_status()
-            data = r.json()
-        langs = [x.get("code") for x in data.get("languages") or []]
-        cost = float((data.get("usage") or {}).get("seconds") or 0) / 60 * OPENAI_USD_PER_MINUTE
-        return clean_openai(data.get("text") or "", langs) or None, cost
+        r = await client.post(OPENAI_API, headers={"Authorization": f"Bearer {s.openai_api_key}"},
+                              data={"model": s.openai_transcribe_model, "prompt": OPENAI_PROMPT,
+                                    "keywords[]": list(OPENAI_KEYWORDS)},
+                              files={"file": ("voice.ogg", audio, "audio/ogg")})
+        r.raise_for_status()
     except httpx.HTTPStatusError as e:
         log.error("STT refused: %s", e.response.status_code)
-    except (httpx.HTTPError, ValueError) as e:
+        return None, 0.0
+    except httpx.HTTPError as e:
         log.error("STT failed: %s", type(e).__name__)
-    return None, 0.0
+        return None, 0.0
+    finally:
+        if own:
+            await client.aclose()
+    # From here on the service did the work, so the note is paid for whatever its answer looks like.
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        log.error("STT answered with something that is not a JSON object")
+        return None, openai_cost(None, audio)
+    cost = openai_cost(data.get("usage"), audio)
+    languages = data.get("languages")
+    langs = [x.get("code") for x in languages if isinstance(x, dict)] if isinstance(languages, list) else []
+    text = data.get("text")
+    return (clean_openai(text, langs) or None) if isinstance(text, str) else None, cost
 
 
 async def transcribe(audio: bytes) -> tuple[str, float] | None:

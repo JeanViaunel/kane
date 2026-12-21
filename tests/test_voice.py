@@ -219,3 +219,90 @@ def test_the_privacy_page_names_openai(monkeypatch):
     assert stt.enabled() and not stt.english_only() and stt.service() == "OpenAI"
     monkeypatch.undo()
     reset_settings()
+
+
+# --- the OpenAI request and its answer, through a stand-in for the network (review finding 28) ------------
+
+def ogg(seconds: float, size: int = 4000) -> bytes:
+    """Bytes shaped like the end of an Ogg Opus file: a last page stamped with the position `seconds` in."""
+    page = b"OggS" + b"\x00\x04" + int(seconds * 48000).to_bytes(8, "little") + b"\x00" * 13
+    return b"\x00" * (size - len(page)) + page
+
+
+def openai_stub(answer, status=200, seen=None):
+    import httpx
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        if isinstance(answer, (dict, list)):
+            return httpx.Response(status, json=answer)
+        return httpx.Response(status, text=answer)
+    return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+
+@pytest.fixture
+def openai_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    reset_settings()
+    yield
+    monkeypatch.undo()
+    reset_settings()
+
+
+async def test_the_openai_request_carries_the_key_the_model_the_prompt_and_the_audio(openai_key):
+    seen = []
+    async with openai_stub({"text": "Mwen vann de mamit diri pou san goud.", "languages": [{"code": "ht"}],
+                            "usage": {"type": "duration", "seconds": 6}}, seen=seen) as client:
+        text, cost = await stt.transcribe_openai(ogg(6), client)
+    assert text == "Mwen vann de mamit diri pou san goud." and cost == pytest.approx(6 / 60 * stt.OPENAI_USD_PER_MINUTE)
+    request = seen[0]
+    assert str(request.url) == stt.OPENAI_API and request.headers["authorization"] == "Bearer sk-test"
+    body = request.read()
+    assert b'name="model"' in body and b"gpt-transcribe" in body and b'name="prompt"' in body and b"OggS" in body
+    assert b'filename="voice.ogg"' in body
+
+
+async def test_a_note_priced_in_tokens_is_still_counted_by_its_length(openai_key):
+    """With usage in tokens the cost was recorded as 0, so voice notes never counted toward the spend limits."""
+    async with openai_stub({"text": "2 diri 60", "usage": {"type": "tokens", "input_tokens": 80, "output_tokens": 12}}) as client:
+        text, cost = await stt.transcribe_openai(ogg(30), client)
+    assert text == "2 diri 60" and cost == pytest.approx(30 / 60 * stt.OPENAI_USD_PER_MINUTE)
+    async with openai_stub({"text": "2 diri 60"}) as client:                           # no usage at all
+        assert (await stt.transcribe_openai(ogg(30), client))[1] == pytest.approx(30 / 60 * stt.OPENAI_USD_PER_MINUTE)
+
+
+def test_length_comes_from_the_file_or_from_its_size_when_the_file_cannot_be_read():
+    assert stt.ogg_seconds(ogg(12.5)) == pytest.approx(12.5)
+    assert stt.ogg_seconds(b"not an ogg file") is None
+    assert stt.audio_seconds(b"x" * 20000) == pytest.approx(10)       # counted high rather than as nothing
+
+
+@pytest.mark.parametrize("answer", [[1, 2, 3], "not json at all", {"text": {"oops": 1}}, {"text": None},
+                                    {"text": "ok", "languages": "ht", "usage": "none"}, {"usage": {"seconds": "soon"}}])
+async def test_an_unexpected_answer_never_raises_and_is_still_paid_for(openai_key, answer):
+    async with openai_stub(answer) as client:
+        text, cost = await stt.transcribe_openai(ogg(10), client)
+    assert (text is None or text == "ok") and cost == pytest.approx(10 / 60 * stt.OPENAI_USD_PER_MINUTE)
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_a_refusal_costs_nothing_and_gives_no_text(openai_key, status):
+    async with openai_stub({"error": {"message": "no"}}, status=status) as client:
+        assert await stt.transcribe_openai(ogg(10), client) == (None, 0.0)
+
+
+async def test_a_note_that_is_too_long_is_not_sent(openai_key):
+    seen = []
+    async with openai_stub({"text": "x"}, seen=seen) as client:
+        assert await stt.transcribe_openai(b"x" * (stt.OPENAI_MAX_BYTES + 1), client) == (None, 0.0)
+    assert seen == []
+
+
+@pytest.mark.db
+async def test_a_long_note_gets_the_too_long_sentence_not_could_not_make_out(chat, listen, monkeypatch):
+    """She was told "I couldn't make out that voice note" and sent the same long note again."""
+    async def long_note(channel, media_id):
+        return b"x" * (stt.OPENAI_MAX_BYTES + 1)
+    monkeypatch.setattr(channels, "download_media", long_note)
+    assert await listen(chat, "whatever was said") == catalog.t("voice_too_long")
