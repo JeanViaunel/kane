@@ -128,7 +128,7 @@ async def handle_pending(turn) -> bool:
         return False
     if kind == "purchase_supplier":
         if not nums and 0 < len(d.split()) <= 4 and not cv._yes(turn.text) and not cv._no(turn.text):
-            sup = await suppliers.find_or_create(turn.conn, turn.seller["id"], turn.text.strip(" .!?"))
+            sup, similar = await suppliers.find_or_create(turn.conn, turn.seller["id"], turn.text.strip(" .!?"))
             pur = await fetchone(turn.conn, "update purchases set supplier_id=%s where id=%s returning *",
                                  (sup["id"], payload["purchase_id"]))
             await cv.clear_pending(turn)
@@ -137,6 +137,7 @@ async def handle_pending(turn) -> bool:
                                     turn.msg_id, pur["id"])
             bal = await suppliers.balance(turn.conn, sup["id"])
             await turn.say(C.t("purchase_owed", supplier=sup["name_raw"], balance=_amt(turn, bal)))
+            await _ask_if_same_supplier(turn, sup, similar)
             return True
         return False
     if kind == "sol_setup":
@@ -168,12 +169,13 @@ async def handle_purchase(turn, r: ParseResult) -> None:
     if said and (p.total_amount is not None or any(it.line_amount for it in p.items)):
         p = p.model_copy(update={"currency_raw": said})
     pronoun = is_pronoun_supplier(p.supplier_raw)
+    similar = None
     if pronoun:
         # 'nan men l' (from him/her): the supplier named in the messages just before, if any.
         p = p.model_copy(update={"supplier_raw": None})
         sup = await _recent_supplier(turn.conn, seller["id"])
     else:
-        sup = await suppliers.find_or_create(turn.conn, seller["id"], p.supplier_raw) if p.supplier_raw else None
+        sup, similar = await suppliers.find_or_create(turn.conn, seller["id"], p.supplier_raw) if p.supplier_raw else (None, None)
     debt = await _recent_debt(turn.conn, seller["id"], sup["id"]) if sup and p.paid_now is None else None
     rec = await stock.record_purchase(turn.conn, seller, turn.msg_id, p, sup["id"] if sup else None)
     pur, items = rec["purchase"], rec["items"]
@@ -201,7 +203,45 @@ async def handle_purchase(turn, r: ParseResult) -> None:
         await cv.ask(turn, "purchase_supplier", {"purchase_id": str(pur["id"]), "owed": rec["owed"]},
                      C.t("ask_purchase_supplier"))
         return
-    await _maybe_ask_factor(turn, items)
+    await _maybe_ask_factor(turn, items, {"same_new": str(sup["id"]), "same_old": str(similar["id"])} if sup and similar else None)
+    await _ask_if_same_supplier(turn, sup, similar)
+
+
+async def _ask_if_same_supplier(turn, new: dict | None, similar: dict | None) -> None:
+    """A new supplier whose name is close to one on record: ask whether they are one, unless another question is
+    already open (one question at a time; the two then stay separate, which loses nothing)."""
+    if new is None or similar is None or turn.pending is not None:
+        return
+    await _conv().ask(turn, "supplier_same", {"new_id": str(new["id"]), "old_id": str(similar["id"])},
+                      C.t("supplier_same", new=new["name_raw"], old=similar["name_raw"]))
+
+
+async def answer_supplier_same(turn, yes: bool) -> None:
+    payload = turn.pending["payload"]
+    await _conv().clear_pending(turn)
+    old = await fetchone(turn.conn, "select * from suppliers where id=%s and seller_id=%s", (payload["old_id"], turn.seller["id"]))
+    new = await fetchone(turn.conn, "select * from suppliers where id=%s and seller_id=%s", (payload["new_id"], turn.seller["id"]))
+    if yes and old and new:
+        await suppliers.merge(turn.conn, turn.seller["id"], new["id"], old["id"])
+        bal = await suppliers.balance(turn.conn, old["id"])
+        await turn.say(C.t("supplier_merged", old=old["name_raw"], balance=_amt(turn, bal)))
+    else:
+        await turn.say(C.t("customer_kept"))
+
+
+async def answer_supplier_match(turn, yes: bool) -> None:
+    """The answer to "Is Madan Jak the same as Madan Jan?", asked before recording what she owes or paid."""
+    payload = turn.pending["payload"]
+    await _conv().clear_pending(turn)
+    r = ParseResult.model_validate(payload["result"])
+    turn.text = payload.get("text") or turn.text          # her own words carry the currency ('$400 ayisyen')
+    near = await fetchone(turn.conn, "select * from suppliers where id=%s and seller_id=%s", (payload["supplier_id"], turn.seller["id"]))
+    if yes and near:
+        await _apply_supplier(turn, r, near)
+    elif r.supplier.action == "clear":
+        await turn.say(C.t("supplier_unknown", supplier=r.supplier.supplier_raw.title()))
+    else:
+        await _apply_supplier(turn, r, await suppliers.create(turn.conn, turn.seller["id"], r.supplier.supplier_raw))
 
 
 async def _recent_debt(conn, seller_id, supplier_id) -> dict | None:
@@ -355,13 +395,14 @@ async def _memory_lines(turn, purchase_id, items: list[dict]) -> list[str]:
     return out
 
 
-async def _maybe_ask_factor(turn, items: list[dict]) -> None:
+async def _maybe_ask_factor(turn, items: list[dict], then: dict | None = None) -> None:
+    """`then` is a question that waits its turn: it is asked once this one is answered."""
     for it in items:
         it = dict(it)
         su = await stock.needs_conversion(turn.conn, turn.seller["id"], it)
         if su:
             await _conv().ask(turn, "purchase_factor",
-                              {"product": it["product_norm"], "bulk": it["unit"], "sell": su},
+                              {"product": it["product_norm"], "bulk": it["unit"], "sell": su, **(then or {})},
                               C.t("ask_factor", bulk=_unit_name(it["unit"]), product=it["product_norm"], sunit=_unit_name(su)))
             return
 
@@ -386,6 +427,12 @@ async def _save_factor(turn, payload: dict, factor: float, d: str) -> None:
         await turn.say(C.t("factor_saved", cost=_amt(turn, float(last["unit_cost"]) / factor), **args))
     else:
         await turn.say(C.t("factor_saved_nocost", **args))
+    if payload.get("same_new") and payload.get("same_old"):
+        # The purchase came from a supplier whose name is close to one on record; that question waited for this one.
+        sid = turn.seller["id"]
+        new = await fetchone(turn.conn, "select * from suppliers where id=%s and seller_id=%s", (payload["same_new"], sid))
+        old = await fetchone(turn.conn, "select * from suppliers where id=%s and seller_id=%s", (payload["same_old"], sid))
+        await _ask_if_same_supplier(turn, new, old)
     await ask_unpriced(turn)
 
 
@@ -414,24 +461,39 @@ async def void_last_purchase(turn) -> None:
 # Supplier debts (tool 3)
 
 async def handle_supplier(turn, r: ParseResult) -> None:
+    """What she owes a supplier, or paid one. The money goes to the supplier she named: one with the same name,
+    or a new one. When only a close name is on record, she is asked first; nothing is recorded on a guess."""
+    a = r.supplier
+    conn, sid = turn.conn, turn.seller["id"]
+    if a.action != "clear" and a.amount is None:
+        await turn.say(C.t("rephrase"))
+        return
+    sup, sure = await suppliers.match(conn, sid, a.supplier_raw)
+    if sup is not None and not sure:
+        said = " ".join(w.capitalize() if w.islower() else w for w in a.supplier_raw.strip().split())
+        await _conv().ask(turn, "supplier_match", {"supplier_id": str(sup["id"]), "result": r.model_dump(mode="json"),
+                                                   "text": turn.text},
+                          C.t("supplier_same", new=said, old=sup["name_raw"]))
+        return
+    if sup is None:
+        if a.action == "clear":
+            await turn.say(C.t("supplier_unknown", supplier=a.supplier_raw.title()))
+            return
+        sup = await suppliers.create(conn, sid, a.supplier_raw)
+    await _apply_supplier(turn, r, sup)
+
+
+async def _apply_supplier(turn, r: ParseResult, sup: dict) -> None:
     a = r.supplier
     conn, sid = turn.conn, turn.seller["id"]
     if a.action == "clear":
-        sup = await suppliers.find(conn, sid, a.supplier_raw)
-        if sup is None:
-            await turn.say(C.t("supplier_unknown", supplier=a.supplier_raw.title()))
-            return
         bal = await suppliers.balance(conn, sup["id"])
         if bal > 0:
             await suppliers.add(conn, sid, sup["id"], "payment", -bal, turn.msg_id)
         await turn.say(C.t("supplier_cleared", supplier=sup["name_raw"]))
         return
-    if a.amount is None:
-        await turn.say(C.t("rephrase"))
-        return
     cur_raw = currency_in_text(turn.text or "") or a.currency_raw     # her own words first: '$400 ayisyen'
     htg = _htg(turn, a.amount, cur_raw)
-    sup = await suppliers.find_or_create(conn, sid, a.supplier_raw)
     name = sup["name_raw"]
     if a.action == "debt":
         await suppliers.add(conn, sid, sup["id"], "debt", htg, turn.msg_id)

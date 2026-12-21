@@ -488,23 +488,43 @@ async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from:
 # ---------------------------------------------------------------------------
 # Customers and debts (§4.8). debt_entries is append-only: changes are adjustments.
 
-async def find_or_create_customer(conn, seller_id, raw: str) -> tuple[dict, dict | None]:
-    """Returns (customer, similar_existing). similar_existing is set when a new name is close to an old one."""
+def tight_name(name_norm: str) -> str:
+    """'ti pye' and 'tipye' are one name: the same letters, written with or without a space."""
+    return re.sub(r"[^a-z0-9]", "", name_norm)
+
+
+async def match_customer(conn, seller_id, raw: str) -> tuple[dict | None, bool]:
+    """(customer, sure). sure is True for the same name (accents, capitals and spaces aside). A name that is
+    only close ('Jak' with 'Jan' on record) comes back with sure False: fine for looking something up, never
+    enough to move money. Then the seller is asked."""
     n = norm_name(raw)
     row = await fetchone(conn, "select * from customers where seller_id = %s and name_norm = %s", (seller_id, n))
     if row:
-        return row, None
-    similar = await fetchone(conn, """
-        select *, similarity(name_norm, %s) as sim from customers
-        where seller_id = %s and name_norm <> %s
-        order by sim desc limit 1""", (n, seller_id, norm_name(C.CREDIT_UNKNOWN_NAME[0])))
+        return row, True
+    unknown = norm_name(C.CREDIT_UNKNOWN_NAME[0])
+    if tight_name(n):
+        rows = await fetchall(conn, "select * from customers where seller_id = %s and name_norm <> %s", (seller_id, unknown))
+        same = [r for r in rows if tight_name(r["name_norm"]) == tight_name(n)]
+        if len(same) == 1:
+            return same[0], True
+    near = await fetchone(conn, """select *, similarity(name_norm, %s) as sim from customers
+                                   where seller_id = %s and name_norm <> %s order by sim desc limit 1""", (n, seller_id, unknown))
+    if near and (near["sim"] >= CUSTOMER_TRGM_MIN or _close(near["name_norm"], n)):
+        near.pop("sim", None)
+        return near, False
+    return None, False
+
+
+async def find_or_create_customer(conn, seller_id, raw: str) -> tuple[dict, dict | None]:
+    """Returns (customer, similar_existing). similar_existing is set when a new name is close to an old one."""
+    n = norm_name(raw)
+    found, sure = await match_customer(conn, seller_id, raw)
+    if found and sure:
+        return found, None
     raw_clean = " ".join(w.capitalize() if w.islower() else w for w in raw.strip().split())
     row = await fetchone(conn, """insert into customers (seller_id, name_raw, name_norm, created_at)
                                   values (%s,%s,%s,%s) returning *""", (seller_id, raw_clean, n, clock.now()))
-    if similar and (similar["sim"] >= CUSTOMER_TRGM_MIN or _close(similar["name_norm"], n)):
-        similar.pop("sim", None)
-        return row, similar
-    return row, None
+    return row, found
 
 
 def _close(a: str, b: str) -> bool:
@@ -528,16 +548,9 @@ async def unknown_customer(conn, seller_id) -> dict:
 
 
 async def find_customer(conn, seller_id, raw: str) -> dict | None:
-    n = norm_name(raw)
-    row = await fetchone(conn, "select * from customers where seller_id=%s and name_norm=%s", (seller_id, n))
-    if row:
-        return row
-    row = await fetchone(conn, """select *, similarity(name_norm, %s) as sim from customers where seller_id=%s
-                                  order by sim desc limit 1""", (n, seller_id))
-    if row and (row["sim"] >= 0.5 or _close(row["name_norm"], n)):
-        row.pop("sim", None)
-        return row
-    return None
+    """The customer a question is about ("how much does Jak owe me?"): a close name is good enough to look.
+    To record money, use match_customer and ask when it is not sure."""
+    return (await match_customer(conn, seller_id, raw))[0]
 
 
 async def balance(conn, customer_id) -> float:

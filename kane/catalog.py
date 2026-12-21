@@ -33,6 +33,7 @@ TELEGRAM_BUTTONS = [["total", "semen"], ["kredi", "top"], ["rapo", "to"], ["lang
 # Open question -> the answers offered as buttons (Kreyòl, English, French). Each must work when typed too.
 _YES_NO = (["Wi", "Non"], ["Yes", "No"], ["Oui", "Non"])
 ANSWERS: dict[str, tuple[list[str], list[str], list[str]]] = {
+    "payment_match": _YES_NO, "supplier_match": _YES_NO, "supplier_same": _YES_NO,
     "clarify": _YES_NO, "customer_match": _YES_NO, "purchase_link_debt": _YES_NO, "dola_check": _YES_NO, "voice_confirm": _YES_NO, "signup_consent": _YES_NO,
     "signup_profile": (["Kreyòl", "Français", "English"],) * 3,
     "signup_currency": (["Goud", "Dola ayisyen"], ["Gourdes", "Haitian dollars"], ["Gourdes", "Dollars haïtiens"]),
@@ -663,6 +664,14 @@ CATALOG.update({
     "sale_pick": (
         "Mwen jwenn {n} vant bò lè sa a:\n{options}\nKilès ladan yo? Reponn ak nimewo li.",
         "I found {n} sales around that time:\n{options}\nWhich one? Reply with its number.",
+    ),
+    "supplier_same": (
+        "Èske {new} se menm founisè ak {old}? Reponn WI oswa NON.",
+        "Is {new} the same supplier as {old}? Reply YES or NO.",
+    ),
+    "supplier_merged": (
+        "Dakò, se {old} ✓ Ou dwe {old} {balance} kounye a.",
+        "OK, {old} ✓ You owe {old} {balance} now.",
     ),
     "delete_backups": (
         "Kopi sekirite yo ap kenbe done yo jiska {days} jou ankò; apre sa yo disparèt nèt.",

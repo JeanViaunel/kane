@@ -49,6 +49,7 @@ SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
                  "language": 1, "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25, "sale_pick": 1,
+                 "payment_match": 24, "supplier_match": 24, "supplier_same": 24,
                  "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
                  **tools_flow.PENDING_KINDS}
 
@@ -1123,6 +1124,21 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
         else:
             await turn.say(C.t("customer_kept"))
         return
+    if kind == "payment_match" and a in ("yes", "no"):
+        await clear_pending(turn)
+        cust = await fetchone(conn, "select * from customers where id=%s and seller_id=%s", (payload["customer_id"], seller["id"]))
+        result = ParseResult.model_validate(payload["result"])
+        if a == "yes" and cust:
+            await _apply_payment(turn, result, cust)
+        else:
+            await turn.say(C.t("customer_unknown", customer=result.debt_payment.customer_raw.strip().title()))
+        return
+    if kind == "supplier_match" and a in ("yes", "no"):
+        await tools_flow.answer_supplier_match(turn, a == "yes")
+        return
+    if kind == "supplier_same" and a in ("yes", "no"):
+        await tools_flow.answer_supplier_same(turn, a == "yes")
+        return
     if kind == "dola_check":
         await clear_pending(turn)
         if a == "no":
@@ -1303,11 +1319,23 @@ async def _apply_correction(turn: Turn, r: ParseResult, target: dict) -> None:
 # Payments (§4.8)
 
 async def _payment(turn: Turn, r: ParseResult) -> None:
+    """A customer paid. The payment goes to the customer the seller named. When only a close name is on record
+    ("Jak" with "Jan" in the list), the seller is asked first: a payment on the wrong person changes two balances."""
     dp = r.debt_payment
-    cust = await ledger.find_customer(turn.conn, turn.seller["id"], dp.customer_raw)
+    cust, sure = await ledger.match_customer(turn.conn, turn.seller["id"], dp.customer_raw)
     if cust is None:
         await turn.say(C.t("customer_unknown", customer=dp.customer_raw.strip().title()))
         return
+    if not sure:
+        said = " ".join(w.capitalize() if w.islower() else w for w in dp.customer_raw.strip().split())
+        await ask(turn, "payment_match", {"customer_id": str(cust["id"]), "result": r.model_dump(mode="json")},
+                  C.t("customer_same", new=said, old=cust["name_raw"]))
+        return
+    await _apply_payment(turn, r, cust)
+
+
+async def _apply_payment(turn: Turn, r: ParseResult, cust: dict) -> None:
+    dp = r.debt_payment
     bal = await ledger.balance(turn.conn, cust["id"])
     name = cust["name_raw"]
     if dp.clears_all:
