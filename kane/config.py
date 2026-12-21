@@ -57,6 +57,9 @@ class Settings:
     twilio_account_sid: str = field(default_factory=lambda: os.environ.get("TWILIO_ACCOUNT_SID", ""))
     twilio_auth_token: str = field(default_factory=lambda: os.environ.get("TWILIO_AUTH_TOKEN", ""))
     twilio_from_number: str = field(default_factory=lambda: os.environ.get("TWILIO_FROM_NUMBER", ""))
+    # Replies a model writes freely (small talk, DeepSeek mode). Off on WhatsApp: its business rules do not allow
+    # open chat with a model, and a ban there takes the channel down. Other channels are not affected.
+    smalltalk_on_whatsapp: bool = field(default_factory=lambda: _bool("SMALLTALK_ON_WHATSAPP", False))
     # The commit the running image was built from (set by deploy/common/update.sh through the Dockerfile).
     commit: str = field(default_factory=lambda: os.environ.get("KANE_COMMIT", "") or "unknown")
     # Known names and phone numbers are replaced by stand-ins in what goes to the model provider. See kane/masking.py.
@@ -83,6 +86,8 @@ class Settings:
     # Voice notes (§4.3). Empty key = voice notes get a polite "please type it" reply.
     assemblyai_api_key: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_API_KEY", ""))
     assemblyai_speech_model: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_SPEECH_MODEL", ""))
+    # Empty = let the service detect the language of each note.
+    assemblyai_language_code: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_LANGUAGE_CODE", "").strip())
 
     # Guardrails: past this much model spend in a Haiti day, the built-in rules parser takes over until midnight
     # there, and the operator gets an alert. With the defaults this limit (1 USD) is reached long before

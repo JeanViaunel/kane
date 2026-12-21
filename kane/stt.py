@@ -161,7 +161,7 @@ async def transcribe(audio: bytes) -> tuple[str, float] | None:
             up = await client.post(f"{API}/upload", headers=headers, content=audio)
             up.raise_for_status()
             body = {"audio_url": up.json()["upload_url"]}
-            lang = os.environ.get("ASSEMBLYAI_LANGUAGE_CODE", "")
+            lang = s.assemblyai_language_code
             if lang:
                 body["language_code"] = lang
             else:

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from kane import catalog, parser
+from kane import catalog, conversation, parser, smscode
+from kane.db import transaction
+from kane.whatsapp import Inbound
 from kane.parser import ParseOutcome, RunInfo
 from kane.schema import ParseResult
 from kane.config import reset_settings
@@ -32,6 +34,17 @@ def test_quotes():
     assert check('Mande m "konbyen m fè jodi a?"', "Hi") == 'Mande m "konbyen m fè jodi a?"'
 
 
+@pytest.fixture(autouse=True)
+def model_small_talk_everywhere(monkeypatch):
+    """These tests are about the small-talk rules themselves, so the model may answer on the default channel too.
+    What WhatsApp gets by default is in test_whatsapp_gets_fixed_text_by_default below."""
+    monkeypatch.setenv("SMALLTALK_ON_WHATSAPP", "true")
+    reset_settings()
+    yield
+    monkeypatch.undo()
+    reset_settings()
+
+
 class FakeParser:
     def __init__(self, reply, topic="unclear"):
         self.reply, self.topic, self.history, self.calls = reply, topic, None, 0
@@ -52,6 +65,21 @@ async def test_reply_uses_the_conversation(chat):
     parser.set_parser(fake)
     assert await chat.say("Which") == "Which what? Tell me a bit more."
     assert [h["direction"] for h in fake.history[-2:]] == ["inbound", "outbound"] and "Got it" in fake.history[-1]["body"]
+
+
+@pytest.mark.db
+async def test_whatsapp_gets_fixed_text_by_default(chat, monkeypatch):
+    """Spec §5.1.1, review finding 25: no model-written chat on WhatsApp unless it is switched on."""
+    monkeypatch.setenv("SMALLTALK_ON_WHATSAPP", "false")
+    reset_settings()
+    fake = FakeParser("Which what? Tell me a bit more.")
+    parser.set_parser(fake)
+    assert await chat.say("Which") == catalog.t("other_reply") and fake.calls == 0
+    async with transaction() as c:
+        await smscode.mark_verified(c, "+50937000001")
+    out = await conversation.handle_inbound(Inbound(provider_message_id="t-1", phone_e164="+50937000001", kind="text",
+                                                    text="Which", channel="sms"))
+    assert out == ["Which what? Tell me a bit more."] and fake.calls == 1          # other channels are unchanged
 
 
 @pytest.mark.db

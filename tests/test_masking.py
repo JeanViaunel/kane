@@ -125,7 +125,9 @@ async def test_in_a_chat_the_context_carries_the_names_to_hide_and_the_payment_l
 
 
 @pytest.mark.db
-async def test_small_talk_is_masked_too(chat):
+async def test_small_talk_is_masked_too(chat, monkeypatch):
+    monkeypatch.setenv("SMALLTALK_ON_WHATSAPP", "true")
+    reset_settings()
     await chat.say("Jak pran 2 diri 100 a kredi")
     model = Echo()
     parser.set_parser(model)
@@ -133,6 +135,8 @@ async def test_small_talk_is_masked_too(chat):
     assert model.texts[-1] == "how is Kliyan_A doing these days my friend"
     assert all("Jak" not in h["body"] for h in model.history)
     assert r in ("Jak is doing fine!", catalog.t("other_reply"))        # the reply names the real person, or is the fixed text
+    monkeypatch.undo()
+    reset_settings()
 
 
 @pytest.mark.db

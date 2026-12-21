@@ -180,3 +180,15 @@ def test_a_confident_model_is_not_believed_when_the_reading_does_not_hold_togeth
 
 def test_the_rule_score_never_raises_a_low_model_score():
     assert post_validate(_sale([{"product_raw": "diri", "quantity": 2}], 60, confidence=0.4), "2 diri 60").confidence == 0.4
+
+
+@pytest.mark.db
+async def test_money_is_rounded_as_decimal_when_it_is_stored(db):
+    """Review finding 25 asks for Decimal from parsing to storage. Amounts travel as floats, and what guards the
+    stored value is this: Postgres turns a float into numeric(12,2) through its shortest decimal form and rounds
+    half away from zero, so the classic float traps come out right. If that ever stops holding, this fails."""
+    from kane.db import fetchval, transaction
+    async with transaction() as c:
+        for value, want in [(0.1 + 0.2, "0.30"), (2.675, "2.68"), (1.005, "1.01"), (60 * 1.15, "69.00"), (1234567.895, "1234567.90"),
+                            (sum([0.1] * 10), "1.00"), (19.99 * 3, "59.97")]:
+            assert str(await fetchval(c, "select %s::numeric(12,2)", (value,))) == want, value

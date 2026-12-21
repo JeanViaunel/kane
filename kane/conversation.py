@@ -49,7 +49,7 @@ LOW = 0.60       # below this: raw only, ask to rephrase
 SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
-                 "language": 1, "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25, "sale_pick": 1,
+                 "language": 1, "dola_check": 24, "voice_confirm": 2, "delete_confirm": 0.25, "sale_pick": 1,
                  "payment_match": 24, "supplier_match": 24, "supplier_same": 24,
                  "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
                  **tools_flow.PENDING_KINDS}
@@ -1023,7 +1023,10 @@ async def _smalltalk(turn: Turn, fallback: str) -> None:
                           (turn.seller["id"], clock.now() - timedelta(days=1)))
     if used["refusals"] >= smalltalk.MAX_REFUSALS_PER_DAY:
         fallback = "off_topic"
-    if chat and turn.text and smalltalk.allowed(used["chats"], used["refusals"]):
+    # On WhatsApp every reply is a fixed text: Meta's rules for business accounts do not allow open chat with a
+    # model, and a ban there would take the main channel down (spec §5.1.1). Elsewhere the model may write the reply.
+    free = turn.box.channel != "whatsapp" or get_settings().smalltalk_on_whatsapp
+    if chat and free and turn.text and smalltalk.allowed(used["chats"], used["refusals"]):
         mask = Mask(await _names(turn), frozenset(turn.lex or ()), enabled=get_settings().mask_names)
         history = [{**h, "body": mask.hide(h["body"])} for h in await _recent(turn, 10, 12)]
         reply, topic, run = await chat(mask.hide(turn.text), history, C.lang())

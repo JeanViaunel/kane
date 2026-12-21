@@ -16,7 +16,7 @@ import httpx
 
 from . import clock
 from .config import get_settings
-from .db import fetchval, transaction
+from .db import fetchall, fetchval, transaction
 from .sending import Sent, failed_http
 from .whatsapp import Inbound
 
@@ -104,6 +104,14 @@ async def _seen(sid: str) -> bool:
         return await fetchval(conn, "select 1 from sms_seen where sid = %s", (sid,)) is not None
 
 
+async def _seen_among(sids: list[str]) -> set[str]:
+    """Which of these were handled already: one query for a whole page, not one transaction per message."""
+    if not sids:
+        return set()
+    async with transaction() as conn:
+        return {r["sid"] for r in await fetchall(conn, "select sid from sms_seen where sid = any(%s)", (sids,))}
+
+
 async def poll_once(client: httpx.AsyncClient) -> int:
     """Handle every new incoming SMS, oldest first. Returns how many were handled."""
     from . import conversation             # here, not at the top: it imports this module
@@ -114,7 +122,9 @@ async def poll_once(client: httpx.AsyncClient) -> int:
         r = await client.get(url, params=params)
         r.raise_for_status()
         data = r.json()
-        new = [i for i in map(parse_message, data.get("messages", [])) if i and not await _seen(i.provider_message_id)]
+        page = [i for i in map(parse_message, data.get("messages", [])) if i]
+        seen = await _seen_among([i.provider_message_id for i in page])
+        new = [i for i in page if i.provider_message_id not in seen]
         fresh += new
         url, params = data.get("next_page_uri"), None
         if not new or not url:
