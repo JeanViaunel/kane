@@ -245,6 +245,34 @@ def _numbers_in(text: str) -> set[float]:
     return nums
 
 
+RULE_UNSURE = 0.7       # between "ask to rephrase" (0.6) and "save and reply" (0.85): saved, flagged, read back
+
+
+def rule_score(result: ParseResult, text: str) -> float:
+    """The part of confidence that does not come from the model (§9.3, review finding 17). The model's own score
+    stood alone, so a confidently wrong reading was saved without a question. 1.0 when these checks find nothing:
+
+    - the lines of a sale must add up to its total;
+    - a quantity must be a number the seller wrote (or one, a half, a quarter, a dozen she named).
+    An amount she did not write is already dropped by post_validate. A price far from her own price for the
+    product is caught when the sale is saved (ledger.record_sale), where units and pack sizes are known.
+    The caller takes the lower of this and the model's score."""
+    said = _numbers_in(text) | {1.0, 0.5, 0.25}
+    if re.search(r"\b(douz|dozen|douzaine)", _prep(text)):
+        said |= {12.0, 6.0}
+    score = 1.0
+    for s in result.sales:
+        lines = [it.line_amount for it in s.items]
+        if s.total_amount is not None and lines and all(v is not None for v in lines) and \
+                abs(sum(lines) - s.total_amount) > max(1.0, 0.01 * s.total_amount):
+            score = min(score, RULE_UNSURE)
+        if any(not any(abs(it.quantity - n) < 0.01 for n in said) for it in s.items):
+            score = min(score, RULE_UNSURE)
+    if result.purchase and any(not any(abs(it.quantity - n) < 0.01 for n in said) for it in result.purchase.items):
+        score = min(score, RULE_UNSURE)
+    return score
+
+
 def post_validate(result: ParseResult, text: str) -> ParseResult:
     """Drop any amount the seller did not write; lower confidence when that happens."""
     said = _numbers_in(text)
@@ -299,6 +327,7 @@ def post_validate(result: ParseResult, text: str) -> ParseResult:
         result.question.intent = "unknown"
     if dropped:
         result.confidence = min(result.confidence, 0.7)
+    result.confidence = min(result.confidence, rule_score(result, text))
     return result
 
 

@@ -151,3 +151,32 @@ async def test_claude_parser_falls_back_to_rules_when_api_down():
                              effort="low").parse("2 diri 1 lwil 100", ParseContext(known=KNOWN))
     assert out.llm_failed and out.result is not None and out.result.type == "sale"
     assert len(fc.calls) == 1      # no escalation call when the API itself is down
+
+
+# --- rule-based confidence (review finding 17) -------------------------------------------------------
+
+def _sale(items, total=None, confidence=0.95):
+    return ParseResult(type="sale", confidence=confidence, sales=[{"items": items, "total_amount": total}])
+
+
+@pytest.mark.parametrize("text,items,total,unsure", [
+    ("2 diri 60", [{"product_raw": "diri", "quantity": 2}], 60, False),
+    ("de mamit diri pou san goud", [{"product_raw": "diri", "quantity": 2, "unit": "mamit"}], 100, False),
+    ("diri 60", [{"product_raw": "diri", "quantity": 1}], 60, False),                       # one is never "invented"
+    ("mwatye mamit pwa 50", [{"product_raw": "pwa", "quantity": 0.5}], 50, False),
+    ("yon douzèn ze 120", [{"product_raw": "ze", "quantity": 12}], 120, False),
+    ("2 diri 60", [{"product_raw": "diri", "quantity": 20}], 60, True),                     # a quantity she did not write
+    ("2 diri 60 1 lwil 40 total 100", [{"product_raw": "diri", "quantity": 2, "line_amount": 60},
+                                       {"product_raw": "lwil", "quantity": 1, "line_amount": 40}], 100, False),
+    ("2 diri 60 1 lwil 40 total 150", [{"product_raw": "diri", "quantity": 2, "line_amount": 60},
+                                       {"product_raw": "lwil", "quantity": 1, "line_amount": 40}], 150, True)])   # does not add up
+def test_a_confident_model_is_not_believed_when_the_reading_does_not_hold_together(text, items, total, unsure):
+    from kane.parser import RULE_UNSURE, rule_score
+    r = _sale(items, total)
+    assert (rule_score(r, text) < 1) == unsure
+    out = post_validate(r, text)
+    assert out.confidence == (RULE_UNSURE if unsure else 0.95)          # the lower of the two scores
+
+
+def test_the_rule_score_never_raises_a_low_model_score():
+    assert post_validate(_sale([{"product_raw": "diri", "quantity": 2}], 60, confidence=0.4), "2 diri 60").confidence == 0.4
