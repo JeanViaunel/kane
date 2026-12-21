@@ -24,7 +24,7 @@ os.environ["APP_SECRET"] = "test-only-app-secret-0123456789abcdef"
 os.environ["WHATSAPP_VERIFY_TOKEN"] = "test-verify-token"
 os.environ["ALLOWED_NUMBERS"] = "*"          # every phone may sign up in the tests; an empty list is nobody
 
-from kane import catalog, clock, conversation, parser  # noqa: E402
+from kane import access, catalog, clock, conversation, parser  # noqa: E402
 from kane.config import reset_settings  # noqa: E402
 from kane.db import close_pool, run_migrations, transaction  # noqa: E402
 from kane.whatsapp import Inbound  # noqa: E402
@@ -59,6 +59,7 @@ async def db():
     clock.set_now(START)
     catalog.LANG = 1           # English replies so assertions are readable; Kreyòl is tested separately
     parser.set_parser(None)    # back to the configured (rules) parser
+    access._refusals.clear()
     reset_settings()
     yield
     clock.set_now(None)

@@ -168,8 +168,11 @@ async def _sms_unconfirmed(conn, inb: whatsapp.Inbound, seller: dict | None, box
         box.send_unlogged(address, C.t("sms_confirmed_kept" if kept else "sms_confirmed"))
         return
     if seller is None:
+        if access.refused_too_often(address):
+            return
         ok, why, _ = await access.admit(conn, inb.channel, address, inb.text)
         if not ok:                         # not someone Kanè would take anyway: the usual one line, no code
+            access.note_refusal(address)
             await access.bump(conn, "signup_full" if why == "signup_full" else "turned_away")
             box.send_unlogged(address, C.t(why))
             return
@@ -397,10 +400,13 @@ async def _retry_one(message_id, seller_id) -> int:
 
 async def _admit(conn, inb: whatsapp.Inbound, box: Outbox) -> dict | None:
     """Someone Kanè doesn't know yet. Turned-away people leave no row: one polite line and a count."""
+    if access.refused_too_often(inb.phone_e164):
+        return None          # turned away several times this hour already: no answer, and no further try at a code
     ok, why, code = await access.admit(conn, inb.channel, inb.phone_e164, inb.text)
     if ok and code is not None and not await access.use_code(conn, code["code"]):
         ok, why = False, "code_not_valid"
     if not ok:
+        access.note_refusal(inb.phone_e164)
         await access.bump(conn, "signup_full" if why == "signup_full" else "turned_away")
         box.send_unlogged(inb.phone_e164, C.t(why))
         return None

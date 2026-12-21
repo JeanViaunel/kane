@@ -281,6 +281,23 @@ async def test_the_lower_daily_budget_alerts_when_it_switches_everyone_to_the_ru
     assert (await ops.run_checks(force=True))["closed"] == ["budget"]
 
 
+async def test_invite_codes_are_long_enough_and_guessing_them_is_cut_off(db, sent, env):
+    """Review finding 22: three random characters could be guessed by a script, and nothing slowed it down."""
+    code = access.new_code("Mache Kafou")
+    assert code.startswith("MACHE-KAFOU-") and len(code.rsplit("-", 1)[1]) == 6 and access.CODE_RE.match(code)
+    env(ALLOWED_NUMBERS="")
+    await setting("signup_mode", {"mode": "invite"})
+    async with transaction() as c:
+        real = (await access.create_code(c, "Mache Kafou", "test"))["code"]
+    guesser = Chat("+50937000066", step_minutes=0)
+    answers = [await guesser.send(f"MACHE-KAFOU-AAAAA{i}") for i in range(8)]
+    assert [len(a) for a in answers] == [1] * access.REFUSALS_PER_HOUR + [0] * 3       # then silence
+    assert await guesser.send(real) == []                              # even the right code is not looked at now
+    assert await qval("select count(*) from sellers") == 0
+    clock.advance(hours=1, minutes=1)
+    assert "Welcome" in (await guesser.send(real))[0]                  # an honest person who waited gets in
+
+
 async def test_one_nudge_for_a_new_seller_without_sales(chat, sent):
     clock.set_now(START + dt.timedelta(hours=1))
     assert await ops.run_nudges() == 0            # too soon

@@ -95,11 +95,37 @@ def normalize_code(code: str) -> str:
     return re.sub(r"[^A-Z0-9-]", "", code.strip().upper().replace("_", "-"))
 
 
+CODE_RANDOM_CHARS = 6       # 32^6, about a billion: not something a script guesses. It was 3 (about 33,000).
+
+
 def new_code(source: str) -> str:
-    """A short code built from the source, easy to read aloud: MACHE-KAY-7Q4."""
+    """A code built from the source, easy to read aloud: MACHE-KAY-7Q4X2M."""
     base = normalize_code(re.sub(r"\s+", "-", source))[:12].strip("-") or "KANE"
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"     # no 0/O, 1/I
-    return f"{base}-{''.join(secrets.choice(alphabet) for _ in range(3))}"
+    return f"{base}-{''.join(secrets.choice(alphabet) for _ in range(CODE_RANDOM_CHARS))}"
+
+
+# Someone who keeps being turned away (no code, a wrong code, not on the list) gets a few polite answers and then
+# silence: no more replies to pay for, and no more tries at guessing a code. Kept in memory: there is one server
+# process, and forgetting the counts at a restart costs nothing.
+REFUSALS_PER_HOUR = 5
+_refusals: dict[str, list] = {}
+
+
+def refused_too_often(address: str) -> bool:
+    cutoff = clock.now() - timedelta(hours=1)
+    recent = [t for t in _refusals.get(address, []) if t > cutoff]
+    if recent:
+        _refusals[address] = recent
+    else:
+        _refusals.pop(address, None)
+    return len(recent) >= REFUSALS_PER_HOUR
+
+
+def note_refusal(address: str) -> None:
+    if len(_refusals) > 20000:                         # a flood of made-up senders: start over rather than grow
+        _refusals.clear()
+    _refusals.setdefault(address, []).append(clock.now())
 
 
 def share_links(code: str) -> dict:
