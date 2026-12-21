@@ -97,7 +97,7 @@ def occurred_at_from_hint(hint: str | None, seller: dict) -> datetime:
 async def load_lexicon(conn, seller_id) -> dict[str, str]:
     rows = await fetchall(conn, """
         select a.alias_norm, p.canonical from product_aliases a join products p on p.id = a.product_id
-        where a.seller_id is null or a.seller_id = %s
+        where (a.seller_id is null or a.seller_id = %s) and a.source <> 'observed'
         order by a.seller_id nulls first""", (seller_id,))
     return {r["alias_norm"]: r["canonical"] for r in rows}
 
@@ -105,7 +105,7 @@ async def load_lexicon(conn, seller_id) -> dict[str, str]:
 async def seller_aliases(conn, seller_id) -> list[tuple[str, str]]:
     rows = await fetchall(conn, """
         select a.alias_raw, p.canonical from product_aliases a join products p on p.id = a.product_id
-        where a.seller_id = %s order by a.created_at desc limit 40""", (seller_id,))
+        where a.seller_id = %s and a.source <> 'observed' order by a.created_at desc limit 40""", (seller_id,))
     return [(r["alias_raw"], r["canonical"]) for r in rows]
 
 
@@ -119,7 +119,7 @@ async def resolve_product(conn, seller_id, raw: str, guess: str | None = None) -
             continue
         row = await fetchone(conn, """
             select p.id, p.canonical from product_aliases a join products p on p.id = a.product_id
-            where a.alias_norm = %s and (a.seller_id is null or a.seller_id = %s)
+            where a.alias_norm = %s and (a.seller_id is null or a.seller_id = %s) and a.source <> 'observed'
             order by a.seller_id nulls last limit 1""", (c, seller_id))
         if row:
             return row["id"], row["canonical"]
@@ -128,22 +128,53 @@ async def resolve_product(conn, seller_id, raw: str, guess: str | None = None) -
         row = await fetchone(conn, """
             select p.id, p.canonical, similarity(a.alias_norm, %s) as sim
             from product_aliases a join products p on p.id = a.product_id
-            where (a.seller_id is null or a.seller_id = %s)
+            where (a.seller_id is null or a.seller_id = %s) and a.source <> 'observed'
             order by sim desc limit 1""", (c, seller_id))
         if row and row["sim"] >= PRODUCT_TRGM_MIN:
             return row["id"], row["canonical"]
     return None, c or norm_name(guess or raw) or "?"
 
 
-async def learn_alias(conn, seller_id, product_id, raw: str) -> None:
-    """A seller's confirmed spelling becomes their own alias (§9.2, §14)."""
+ALIAS_MIN_USES = 3      # a seller's own word counts as theirs after this many sales that nobody corrected
+_NO_SELLER = "00000000-0000-0000-0000-000000000000"
+
+
+async def learn_alias(conn, seller_id, product_id, raw: str, confirmed: bool = False) -> None:
+    """A seller's own word for a product (§9.2, §14), learned only from what she confirmed or kept using.
+
+    One reading is not enough: the product can be the model's guess, and a wrong guess stored as a rule would send
+    every later sale to the wrong product without a question. So a word is first only counted ('observed', not used
+    for matching). It becomes hers after ALIAS_MIN_USES uncorrected sales ('learned'), or at once when she answers
+    yes to the read-back of a sale that used it ('confirmed'). `source` says which."""
     n = norm_name(raw)
     if not n or product_id is None:
         return
     await conn.execute("""
-        insert into product_aliases (product_id, seller_id, alias_norm, alias_raw, source)
-        values (%s, %s, %s, %s, 'confirmed')
-        on conflict do nothing""", (product_id, seller_id, n, raw))
+        insert into product_aliases (product_id, seller_id, alias_norm, alias_raw, source, support_count)
+        values (%s, %s, %s, %s, %s, 1)
+        on conflict (product_id, coalesce(seller_id, %s::uuid), alias_norm) do update set
+            support_count = product_aliases.support_count + 1,
+            source = case when excluded.source = 'confirmed' and product_aliases.source in ('observed', 'learned') then 'confirmed'
+                          when product_aliases.source = 'observed' and product_aliases.support_count + 1 >= %s then 'learned'
+                          else product_aliases.source end""",
+                       (product_id, seller_id, n, raw, "confirmed" if confirmed else "observed", _NO_SELLER, ALIAS_MIN_USES))
+
+
+async def unlearn_aliases(conn, seller_id, items: list[dict], wrong_product: bool) -> None:
+    """A sale was corrected: what it taught is taken back. `items` are its lines as they stood before.
+
+    - The seller changed the product (wrong_product): her word did not mean that product. The link is removed,
+      however it was learned.
+    - The sale was cancelled: the reason is unknown (it may be the price), so a word that was only counted or learned
+      from use starts over, and one she confirmed herself stays.
+    Words that ship with Kanè (seller_id null) are never touched."""
+    for it in items:
+        n = norm_name(it.get("product_raw") or "")
+        if not n or not it.get("product_id"):
+            continue
+        sources = ["observed", "learned", "confirmed"] if wrong_product else ["observed", "learned"]
+        await conn.execute("""delete from product_aliases where seller_id = %s and product_id = %s and alias_norm = %s
+                              and source = any(%s)""", (seller_id, it["product_id"], n, sources))
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +444,7 @@ async def void_sale(conn, seller: dict, event: dict, cause_msg) -> str:
     await _sync_credit(conn, seller, event["id"], cause_msg)
     await _revise(conn, event["id"], before, cause_msg)
     items = await event_items(conn, event["id"])
+    await unlearn_aliases(conn, seller["id"], items, wrong_product=False)
     return make_readback(event, items, seller)
 
 
@@ -440,10 +472,17 @@ async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from:
         if target is None and len(items) == 1:
             target = items[0]
         if target is not None:
+            await unlearn_aliases(conn, seller["id"], [target], wrong_product=True)
             pid, pnorm = await resolve_product(conn, seller["id"], product_to)
             await conn.execute("update sale_items set product_id=%s, product_norm=%s, product_raw=%s where id=%s",
                                (pid, pnorm, product_to, target["id"]))
     if new_items:
+        old_items = await event_items(conn, event["id"])
+        kept = {(norm_name(i.product_raw), (await resolve_product(conn, seller["id"], i.product_raw, i.product_guess))[0])
+                for i in new_items}
+        await unlearn_aliases(conn, seller["id"], [i for i in old_items
+                                                   if (norm_name(i["product_raw"] or ""), i["product_id"]) not in kept],
+                              wrong_product=True)
         await conn.execute("delete from sale_items where sale_event_id = %s", (event["id"],))
         cur, _ = resolve_currency(currency_raw or event.get("currency_raw"), seller["currency_default"],
                                   seller.get("dola_means"))

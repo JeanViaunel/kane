@@ -1101,6 +1101,10 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
             return
         if a == "yes":
             await conn.execute("update sale_events set flag=null where id = any(%s::uuid[]) and flag='low_confidence'", (ids,))
+            for eid in ids:                 # she read the sale back and said yes: her words for its products are hers
+                for it in await ledger.event_items(conn, eid):
+                    if it["product_id"] and it["product_raw"] and ledger.norm_name(it["product_raw"]) not in turn.lex:
+                        await ledger.learn_alias(conn, seller["id"], it["product_id"], it["product_raw"], confirmed=True)
             await _labeled(turn, ids, payload.get("model"), payload.get("model"), "clarify_answer")
         await turn.say(C.t("clarify_ok"))
         return

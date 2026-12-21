@@ -110,6 +110,9 @@ _EVENING = re.compile(r"\b(pm|p\.m\.|diswa|aswe|apremidi|apre midi|soir|evening|
 _MORNING = re.compile(r"\b(am|a\.m\.|maten|dimaten|matin|morning)\b", re.I)
 
 
+_CANCEL = re.compile(r"\b(anile|anule|cancel|annule|retire|efase|delete|remove)\b")   # "anile dènye vant lan" cancels, it is not a question
+
+
 def time_hint(text: str) -> str | None:
     """The clock time written in a message, as 'H:MM': '3:30', '3è30', '15h', '10:10'. The minutes are kept.
     A bare number is not a time ('anile 2 diri'). With 'diswa' or 'pm' the hour is turned to 24-hour time;
@@ -238,7 +241,7 @@ class RulesParser:
             q = Question(intent="best_day", range=_range(s, "this_week"))
         elif re.search(r"\b(pi vann|plis vann|best seller|best sellers|sells best|sell best|top|plus vendu)\b", s):
             q = Question(intent="top_products", range=_range(s, "this_week"), metric="qty", n=3)
-        elif re.search(r"\b(denye vant|last sales|last \d+ sales|dernieres ventes)\b", s):
+        elif re.search(r"\b(denye vant|last sales|last \d+ sales|dernieres ventes)\b", s) and not _CANCEL.search(s):
             m = re.search(r"\b(\d+)\b", d)
             q = Question(intent="recent_sales", n=int(m.group(1)) if m else 5)
         elif re.search(r"\b(ki pri|what price|kel pri|pri)\b", s) and "?" in s or re.search(r"\b(ki pri|what price|kel pri)\b", s):
@@ -264,7 +267,7 @@ class RulesParser:
         return ParseResult(type="question", confidence=0.9 if q.intent != "unknown" else 0.6, question=q)
 
     def _void(self, n: str, d: str, raw: str = "") -> ParseResult | None:
-        if not re.search(r"\b(anile|anule|cancel|annule|retire|efase|delete|remove)\b", n):
+        if not _CANCEL.search(n):
             return None
         if re.search(r"\b(tout|everything|all)\b", n):
             return None

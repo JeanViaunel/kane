@@ -184,3 +184,15 @@ async def test_cancel_by_description_with_no_such_sale_cancels_nothing(chat):
     assert await sales() == {"diri": "active", "lwil": "active"}
     assert "diri" in await chat.say("anile vant diri a")
     assert await sales() == {"diri": "voided", "lwil": "active"}
+
+
+@pytest.mark.parametrize("said", ["anile dènye vant lan", "anile dènye vant la", "efase dènye vant lan", "cancel the last sale"])
+def test_cancel_the_last_sale_is_a_cancel_not_a_question(said):
+    """It was read as "show my last sales", so the seller got a list and the sale stayed."""
+    r = RulesParser({}).parse(said, None)
+    assert r.type == "void" and r.correction.target == "last"
+
+
+def test_asking_for_the_last_sales_is_still_a_question():
+    r = RulesParser({}).parse("denye vant yo", None)
+    assert r.type == "question" and r.question.intent == "recent_sales"
