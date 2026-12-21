@@ -54,7 +54,7 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
 | `kane/export.py` | Signed 24-hour data links, data page, CSV, delete everything |
 | `kane/catalog.py` | Every message Kanè sends, in Kreyòl and English (**needs a native speaker's review**) |
 | `kane/whatsapp.py`, `kane/outbound.py` | WhatsApp Cloud API in and out; costs, quiet hours, 24-hour window |
-| `kane/stt.py` | Voice notes through AssemblyAI (optional) |
+| `kane/stt.py` | Voice notes through OpenAI (Kreyòl, French, English), or AssemblyAI or DeepSeek (optional) |
 | `migrations/*.sql` | Database schema and seeded products (`python -m kane.migrate`) |
 | `tests/` | Unit tests, conversation tests against Postgres, the Kreyòl sample set |
 | `scripts/simulate.py` | Full local end-to-end run through signed webhooks |

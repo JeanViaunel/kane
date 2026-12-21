@@ -69,6 +69,10 @@ class Settings:
     daily_llm_budget_usd: float = field(default_factory=lambda: _float("DAILY_LLM_BUDGET_USD", 1.0))
     max_message_chars: int = field(default_factory=lambda: int(os.environ.get("MAX_MESSAGE_CHARS") or 800))
 
+    # Voice notes in Kreyòl, French and English through OpenAI. Goes before AssemblyAI and DeepSeek when set.
+    openai_api_key: str = field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", ""))
+    openai_transcribe_model: str = field(default_factory=lambda: os.environ.get("OPENAI_TRANSCRIBE_MODEL", "gpt-transcribe"))
+
     # Voice notes in English through DeepSeek's speech API (needs DEEPSEEK_API_KEY). It doesn't know Kreyòl.
     deepseek_voice: bool = field(default_factory=lambda: _bool("DEEPSEEK_VOICE", False))
 

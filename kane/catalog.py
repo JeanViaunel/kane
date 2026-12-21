@@ -99,8 +99,8 @@ CATALOG: dict[str, tuple[str, str]] = {
         "Last question: can Kanè use your messages, without your name or number, to get better at Kreyòl? Reply YES or NO. You can change this anytime.",
     ),
     "ready": (
-        "Tout bagay pare! Voye m chak vant lè l fèt, pa tèks, oswa pa mesaj vokal an anglè. Egzanp: \"2 diri 1 lwil 100\". Mwen ap voye rezime a chak swa a {time}. Reponn STOP nenpòt lè pou m sispann voye mesaj.",
-        "All set! Send me each sale as it happens, by text, or by voice note in English. Example: \"2 rice 1 oil 100\". I'll send your summary each evening at {time}. Reply STOP anytime to stop my messages.",
+        "Tout bagay pare! Voye m chak vant lè l fèt, pa tèks, oswa pa mesaj vokal. Egzanp: \"2 diri 1 lwil 100\". Mwen ap voye rezime a chak swa a {time}. Reponn STOP nenpòt lè pou m sispann voye mesaj.",
+        "All set! Send me each sale as it happens, by text, or by voice note. Example: \"2 rice 1 oil 100\". I'll send your summary each evening at {time}. Reply STOP anytime to stop my messages.",
     ),
     "privacy_line": (
         "Done w se pou ou sèlman. Ou ka mande yon kopi (VOYE DONE M) oswa efase tout (EFASE TOUT) nenpòt lè.",
@@ -164,6 +164,12 @@ CATALOG: dict[str, tuple[str, str]] = {
         "Pou mesaj vokal, mwen konprann anglè sèlman pou kounye a. Tanpri pale anglè, egzanp: \"I sold two rice for sixty\". Oswa ekri vant lan an kreyòl.",
         "For voice notes, I only understand English for now. Please speak English, for example: \"I sold two rice for sixty\". Or type the sale.",
     ),
+    "voice_heard": ("Mwen tande: \"{transcript}\"", "I heard: \"{transcript}\""),
+    "voice_unclear": ("Mwen pa byen tande mesaj vokal la. Eseye ankò, pale toupre telefòn nan, oswa ekri l.",
+                      "I couldn't make out that voice note. Please try again close to the phone, or type it."),
+    "voice_later": ("Mwen pa ka koute mesaj vokal ankò jodi a. Tanpri ekri l.",
+                    "I can't listen to more voice notes today. Please type it."),
+    "voice_type_this": ("Pou efase tout done w, tanpri ekri repons lan.", "To delete all your data, please type your answer."),
     "voice_signup": ("Pou enskripsyon an, tanpri ekri repons lan.", "To sign up, please type your answer."),
     "rate_limited": (
         "Ou voye anpil mesaj kounye a. Tann yon ti moman epi eseye ankò.",

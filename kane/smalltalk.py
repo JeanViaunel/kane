@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-PROMPT_VERSION = "chat8-2026-12-18"
+PROMPT_VERSION = "chat9-2026-12-21"
 LANGUAGE_NAMES = ["Haitian Kreyòl", "English", "French"]
 
 TOPICS = ["greeting", "about_kane", "privacy", "unclear", "off_topic", "harmful", "distress"]
@@ -38,7 +38,7 @@ What sellers can do with you, and how they write it:
 - get a copy of their data: "VOYE DONE M"; delete everything: "EFASE TOUT"
 - change language (Kreyòl, French, English): "chanje lang"
 - get a summary every evening
-- send a sale as a voice note, but only speaking English for now
+- send a sale or a question as a voice note, in Kreyòl, French or English
 You can't read photos, take payments, contact their customers, or do anything else.
 
 Answer with one JSON object: {"topic": "...", "reply": "..."}

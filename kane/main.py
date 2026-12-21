@@ -200,4 +200,4 @@ PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta na
 async def privacy():
     ht, en = READERS.get(get_settings().parser_mode, READERS["claude"])
     return HTMLResponse(PRIVACY.replace("{reader_ht}", ht).replace("{reader_en}", en)
-                        .replace("{voice}", "DeepSeek" if stt.english_only() else "AssemblyAI"))
+                        .replace("{voice}", stt.service()))

@@ -279,6 +279,9 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
         await turn.say(C.t("voice_signup"))        # names and times are typed; the open question stays
         return
     audio = await channels.download_media(inb.channel, inb.media_id) if inb.media_id else None
+    if stt.openai():
+        await _voice_openai(turn, audio)
+        return
     if stt.english_only():
         await _voice_english(turn, audio)
         return
@@ -291,6 +294,42 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
                             (transcript, conf, turn.msg_id))
     await ask(turn, "voice_confirm", {"msg_id": str(turn.msg_id), "transcript": transcript},
               C.t("voice_readback", transcript=transcript))
+
+
+async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
+    """Kreyòl, French or English. Anything that would record or change something is read back first. Questions,
+    small talk and answers to Kanè's own question are answered right away, after showing what was heard."""
+    if turn.pending and turn.pending["kind"] == "delete_confirm":
+        await turn.say(C.t("voice_type_this"))      # deleting everything is never done by ear
+        return
+    if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
+        await turn.say(C.t("voice_later"))          # today's model budget is spent
+        return
+    text, cost = await stt.transcribe_openai(audio) if audio else (None, 0.0)
+    if text is None or len(text) > get_settings().max_message_chars:
+        await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost)]))
+        await turn.say(C.t("voice_unclear"))
+        return
+    names = await fetchall(turn.conn, """select name_raw from customers where seller_id=%s
+                                         union select name_raw from suppliers where seller_id=%s""",
+                           (turn.seller["id"], turn.seller["id"]))
+    text = stt.known_names(text, [n["name_raw"] for n in names])
+    await turn.conn.execute("update messages set transcript=%s where id=%s", (text, turn.msg_id))
+    heard = await (await _parser(turn)).parse(text, await _context(turn))
+    await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
+    r = heard.result
+    if r is not None and (r.type in ("question", "help", "other") or r.type == "prompt_answer" and turn.pending):
+        await turn.say(C.t("voice_heard", transcript=text))
+        turn.text = text
+        if r.type == "prompt_answer":
+            await _process_text(turn)               # the open question reads its own answers (prices, days, names)
+        else:
+            await _dispatch(turn, r)
+        return
+    payload = {"msg_id": str(turn.msg_id), "transcript": text}
+    if r is not None and r.type != "prompt_answer":
+        payload["parsed"] = r.model_dump(mode="json")   # on "yes", save this reading: a second one could differ
+    await ask(turn, "voice_confirm", payload, C.t("voice_readback", transcript=text))
 
 
 async def _voice_english(turn: Turn, audio: bytes | None) -> None:
@@ -820,7 +859,10 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
         await clear_pending(turn)
         if a == "yes":
             turn.text = payload.get("transcript", "")
-            await _process_text(turn)
+            if payload.get("parsed"):
+                await _dispatch(turn, ParseResult.model_validate(payload["parsed"]))
+            else:
+                await _process_text(turn)
         else:
             await turn.say(C.t("voice_retype"))
         return
