@@ -171,7 +171,7 @@ async def test_credit_counts_in_sales_not_cash(chat):
     await chat.send("2 diri 60")
     await chat.send("Jan pran 1 lwil 40 a kredi")
     r = await chat.say("konbyen m fè jodi a?")
-    assert "100 gourdes" in r and "60 gourdes received" in r and "40 gourdes on credit" in r
+    assert "100 gourdes" in r and "60 gourdes from cash sales" in r and "40 gourdes on credit" in r
 
 
 # --- questions: totals come from the database ----------------------------------------------

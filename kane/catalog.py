@@ -218,7 +218,11 @@ CATALOG: dict[str, tuple[str, str]] = {
     # Questions (§12)
     "answer_total": ("{range}: {total} nan {n} vant.", "{range}: {total} from {n} sales."),
     "answer_total_none": ("{range}: pa gen vant.", "{range}: no sales."),
-    "answer_split": ("{cash} resevwa, {credit} a kredi.", "{cash} received, {credit} on credit."),
+    "answer_split": ("{cash} nan vant kach, {credit} a kredi.", "{cash} from cash sales, {credit} on credit."),
+    "answer_in_hand": ("Kliyan remèt {paid} sou kredi. Lajan ki rantre nan men w: {in_hand}.",
+                       "Customers paid back {paid} of credit. Money that came into your hands: {in_hand}."),
+    "answer_product_gap": ("{n} ladan yo te vann ansanm ak lòt bagay pou yon sèl total, kidonk kòb {product} pou kont li pi wo.",
+                           "{n} of these were sold with other items for one total, so the amount for {product} alone is higher."),
     "answer_gap": ("{n} vant pa gen pri, kidonk vre total la ka pi wo.", "{n} sales have no price, so the real total may be higher."),
     "answer_count": ("{range}: {n} vant.", "{range}: {n} sales."),
     "answer_top": ("{range}, sa k pi vann: {list}.", "{range}, best sellers: {list}."),

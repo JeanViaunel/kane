@@ -526,6 +526,17 @@ async def edit_sale(conn, seller: dict, event: dict, cause_msg, *, product_from:
     return make_readback(ev, await event_items(conn, event["id"]), seller), after
 
 
+async def payments_received(conn, seller_id, start, end) -> float:
+    """Credit that customers paid back in [start, end): money that came in without a sale that day. Together with
+    cash sales it is "money that came into your hands", the one definition the chat and the report page share."""
+    v = await fetchone(conn, """
+        select coalesce(-sum(amount), 0) as paid from debt_entries
+        where seller_id = %s and kind = 'payment' and amount is not null
+          and (%s::timestamptz is null or occurred_at >= %s) and (%s::timestamptz is null or occurred_at < %s)""",
+                       (seller_id, start, start, end, end))
+    return float(v["paid"])
+
+
 # ---------------------------------------------------------------------------
 # Customers and debts (§4.8). debt_entries is append-only: changes are adjustments.
 

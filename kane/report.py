@@ -34,7 +34,7 @@ from . import clock, market, stock, suppliers
 from . import sol as solmod
 from .config import get_settings
 from .db import fetchall, fetchone
-from .ledger import debtors, fmt_amount, item_text, tz_of
+from .ledger import debtors, fmt_amount, item_text, payments_received, tz_of
 from .normalize import money, norm_word
 
 PERIODS = ("day", "week", "month")
@@ -200,11 +200,7 @@ async def _items(conn, seller: dict, start: datetime, end: datetime) -> list[dic
 
 
 async def _payments(conn, seller: dict, start: datetime, end: datetime) -> float:
-    v = await fetchone(conn, """
-        select coalesce(-sum(amount), 0) as paid from debt_entries
-        where seller_id = %s and kind = 'payment' and amount is not null
-          and occurred_at >= %s and occurred_at < %s""", (seller["id"], start, end))
-    return float(v["paid"])
+    return await payments_received(conn, seller["id"], start, end)       # the same figure the chat answers with
 
 
 def _f(v) -> float:

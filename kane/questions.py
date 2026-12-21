@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from . import catalog as C
 from .db import fetchall, fetchone
 from .ledger import (balance, conversion, debtors, event_items, find_customer, fmt_amount, item_text, local_now, make_readback, reminder_text,
-                     resolve_product, tz_of, current_price)
+                     resolve_product, tz_of, current_price, payments_received)
 from .normalize import money
 from .schema import Question
 
@@ -65,8 +65,9 @@ async def totals(conn, seller: dict, rng: str | None) -> dict:
                          (seller["id"], start, start, end, end))
     total = float(row["total"])
     credit = float(row["credit"])
-    return {"n": row["n"], "total": total, "credit": credit, "cash": total - credit,
-            "unpriced": row["unpriced"], "flagged": row["flagged"]}
+    paid = await payments_received(conn, seller["id"], start, end)
+    return {"n": row["n"], "total": total, "credit": credit, "cash": total - credit, "paid": paid,
+            "in_hand": total - credit + paid, "unpriced": row["unpriced"], "flagged": row["flagged"]}
 
 
 async def top_products(conn, seller: dict, rng: str | None, n: int = 3) -> list[dict]:
@@ -86,12 +87,16 @@ async def product_stats(conn, seller: dict, rng: str | None, product_norm: str) 
     row = await fetchone(conn, """
         select coalesce(sum(case when i.is_return then -i.quantity else i.quantity end), 0) as qty,
                coalesce(sum(case when (select count(*) from sale_items j where j.sale_event_id = e.id) = 1
-                                 then e.total_amount else i.line_amount end), 0) as amount
+                                 then e.total_amount else i.line_amount end), 0) as amount,
+               count(*) filter (where i.line_amount is null and not i.is_return
+                                and (select count(*) from sale_items j where j.sale_event_id = e.id) > 1) as shared
         from sale_items i join sale_events e on e.id = i.sale_event_id
         where e.seller_id = %s and e.status = 'active' and i.product_norm = %s
           and (%s::timestamptz is null or e.occurred_at >= %s) and (%s::timestamptz is null or e.occurred_at < %s)""",
                          (seller["id"], product_norm, start, start, end, end))
-    return {"qty": float(row["qty"]), "amount": float(row["amount"])}
+    # shared: sales of this product with other items under one total. Their part of the money is not known, so it is
+    # not in `amount` (§12.4: say so rather than show a low figure as if it were whole).
+    return {"qty": float(row["qty"]), "amount": float(row["amount"]), "shared": row["shared"]}
 
 
 def _top_list(rows: list[dict]) -> str:
@@ -131,11 +136,13 @@ async def answer(conn, seller: dict, q: Question) -> tuple[str, dict]:
     rng = q.range
     if intent == "total_revenue":
         t = await totals(conn, seller, rng)
-        if t["n"] == 0 and t["total"] == 0:
+        if t["n"] == 0 and t["total"] == 0 and not t["paid"]:
             return C.t("answer_total_none", range=range_name(rng)), t
         lines = [C.t("answer_total", range=range_name(rng), total=fmt_amount(t["total"], seller), n=t["n"])]
         if t["credit"]:
             lines.append(C.t("answer_split", cash=fmt_amount(t["cash"], seller), credit=fmt_amount(t["credit"], seller)))
+        if t["paid"]:       # the report page counts repaid credit as money in hand: the chat says the same
+            lines.append(C.t("answer_in_hand", paid=fmt_amount(t["paid"], seller), in_hand=fmt_amount(t["in_hand"], seller)))
         if t["unpriced"]:
             lines.append(C.t("answer_gap", n=t["unpriced"]))
         return " ".join(lines), t
@@ -154,8 +161,11 @@ async def answer(conn, seller: dict, q: Question) -> tuple[str, dict]:
         st = await product_stats(conn, seller, rng, pnorm)
         if st["qty"] <= 0:
             return C.t("answer_product_none", range=range_name(rng), product=pnorm), st
-        return C.t("answer_product", range=range_name(rng), qty=money(st["qty"]), product=pnorm,
-                   total=fmt_amount(st["amount"], seller)), st
+        text = C.t("answer_product", range=range_name(rng), qty=money(st["qty"]), product=pnorm,
+                   total=fmt_amount(st["amount"], seller))
+        if st["shared"]:
+            text += " " + C.t("answer_product_gap", n=st["shared"], product=pnorm)
+        return text, st
     if intent == "compare_periods":
         a_rng = rng or "today"
         b_rng = q.range_b or {"today": "yesterday", "this_week": "last_week", "this_month": "last_month"}.get(a_rng, "yesterday")
