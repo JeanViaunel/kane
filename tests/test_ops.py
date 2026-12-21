@@ -210,6 +210,34 @@ async def test_daily_digest_goes_once_a_day(chat, sent, ops_chat):
     chat_id, text = ops_chat[0]
     assert chat_id == "99" and text.startswith("📊 Kanè daily summary")
     assert "✅ Active today: 1" in text and "🧾 Sales logged: 1" in text and "🩺 Health: all good" in text
+    assert "🔖 Running code: unknown" in text
+
+
+async def test_the_digest_shows_the_commit_the_server_runs(chat, env, ops_chat):
+    """Review finding 14: a server still on old code is visible in the daily summary."""
+    env(KANE_COMMIT="abc1234")
+    assert await ops.run_digest()
+    assert "🔖 Running code: abc1234" in ops_chat[0][1]
+
+
+def test_two_migrations_may_not_share_a_number(tmp_path):
+    """Review finding 24. The two old pairs (006, 007) are on every server and stay."""
+    from kane import db
+    db.check_migration_numbers()                                       # the repository as it is
+    for name in ("001_a.sql", "006_language.sql", "006_ops.sql", "014_new.sql"):
+        (tmp_path / name).write_text("select 1;")
+    db.check_migration_numbers(tmp_path)
+    (tmp_path / "014_other.sql").write_text("select 1;")
+    with pytest.raises(RuntimeError, match="share the number 014"):
+        db.check_migration_numbers(tmp_path)
+    (tmp_path / "014_other.sql").unlink()
+    (tmp_path / "006_third.sql").write_text("select 1;")
+    with pytest.raises(RuntimeError, match="share the number 006"):
+        db.check_migration_numbers(tmp_path)
+    (tmp_path / "006_third.sql").unlink()
+    (tmp_path / "fix.sql").write_text("select 1;")
+    with pytest.raises(RuntimeError, match="three-digit number"):
+        db.check_migration_numbers(tmp_path)
 
 
 async def test_alerts_open_and_close(db, ops_chat):

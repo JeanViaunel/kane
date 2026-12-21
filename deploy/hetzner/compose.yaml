@@ -26,6 +26,8 @@ services:
   app:
     build:
       context: ../..
+      args:
+        KANE_COMMIT: ${KANE_COMMIT:-unknown}
     image: kane-app:latest
     restart: unless-stopped
     env_file: ${KANE_ENV_FILE:-/opt/kane/.env}

@@ -78,8 +78,27 @@ def advisory_key(text: str) -> int:
     return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big", signed=True)
 
 
+# Two files share the numbers 006 and 007. Both pairs are applied on every server, so they stay as they are.
+# No new pair may appear: the order of two files with one number depends on their names alone.
+SHARED_NUMBERS = {"006": {"006_language", "006_ops"}, "007": {"007_fx_rates", "007_seller_tools"}}
+
+
+def check_migration_numbers(directory: pathlib.Path | None = None) -> None:
+    """Raises when two migration files share a number (the two old pairs aside) or a file has no number."""
+    by_number: dict[str, set[str]] = {}
+    for path in sorted((directory or MIGRATIONS_DIR).glob("*.sql")):
+        number = path.stem.split("_", 1)[0]
+        if not (number.isdigit() and len(number) == 3):
+            raise RuntimeError(f"migration {path.name} must start with a three-digit number, like 014_name.sql")
+        by_number.setdefault(number, set()).add(path.stem)
+    for number, stems in by_number.items():
+        if len(stems) > 1 and stems != SHARED_NUMBERS.get(number):
+            raise RuntimeError(f"migrations share the number {number}: {', '.join(sorted(stems))}. Give the new one the next free number.")
+
+
 def run_migrations(database_url: str | None = None) -> list[str]:
     """Apply migrations/*.sql in order, each once. Synchronous so it can run before the server starts."""
+    check_migration_numbers()
     url = _conninfo(database_url or get_settings().database_url)
     applied: list[str] = []
     with psycopg.connect(url, autocommit=True) as conn:

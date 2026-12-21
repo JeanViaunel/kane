@@ -1,0 +1,90 @@
+# Runs on every push and pull request: nothing reaches main, or the server, without the tests having run.
+# The same checks run locally with:  pytest   (see tests/conftest.py for the database it needs)
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: kane
+          POSTGRES_PASSWORD: kane
+          POSTGRES_DB: kane_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kane -d kane_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql://kane:kane@localhost:5432/kane_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      # Caddy and restic are the real ones: tests/test_proxy.py sends requests through both Caddyfiles, and
+      # tests/test_backup_restore.py runs backup.sh and restore.sh from start to finish.
+      - name: Install the tools the tests drive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends caddy restic shellcheck postgresql-client
+          sudo systemctl disable --now caddy || true
+
+      - name: Install Python packages
+        run: pip install -r requirements-dev.txt ruff==0.17.8
+
+      - name: Lint (syntax errors and undefined names)
+        run: ruff check --select E9,F63,F7,F82 kane tests scripts
+
+      # The two Caddyfiles are checked by tests/test_proxy.py, which starts Caddy with each of them.
+      - name: Check the deploy scripts
+        run: shellcheck --severity=warning deploy/common/*.sh deploy/raspberry-pi/*.sh tests/tools/fake-docker
+
+      - name: Tests
+        run: pytest -q
+
+  # The rules parser against the Kreyòl sample set: free, and a drop shows up in the log of every push.
+  # The same set against the real model costs about one US cent and needs a key. It runs only when a repository
+  # secret named ANTHROPIC_API_KEY exists and the push changed how messages are read.
+  parser-samples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Sample set, rules parser
+        run: PARSER_MODE=rules python scripts/eval_parser.py
+      - name: Sample set, real model (only when the prompt changed and a key is set)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "No ANTHROPIC_API_KEY secret: skipped."; exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- kane/parser.py kane/schema.py kane/masking.py kane/rules_parser.py tests/data; then
+            echo "Nothing that changes how messages are read: skipped."; exit 0
+          fi
+          PARSER_MODE=claude python scripts/eval_parser.py

@@ -242,6 +242,9 @@ async def digest_text(conn) -> str:
     if away:
         lines.append(f"🚪 Turned away today: {away}")
     lines.append(_health_line(today["health"], snap, await _state(conn, "alerts", {})))
+    commit = get_settings().commit
+    lines.append(f"🔖 Running code: {commit}" if commit != "unknown" else
+                 "🔖 Running code: unknown (start Kanè with deploy/common/update.sh to see the commit here)")
     if await access.rules_only(conn):
         lines.append("🔧 Everyone is on the rules parser.")
     if await access.outbound_held(conn):

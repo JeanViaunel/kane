@@ -7,6 +7,9 @@ ENV_FILE="${KANE_ENV_FILE:-/opt/kane/.env}"
 deploy_dir() { local d; d="$(sed -n 's/^KANE_DEPLOY=//p' "$ENV_FILE" | tail -n 1)"; echo "$APP_DIR/deploy/${d:-hetzner}"; }
 
 git -C "$APP_DIR" pull --ff-only
+# The commit goes into the image, and from there into the daily ops summary.
+KANE_COMMIT="$(git -C "$APP_DIR" rev-parse --short HEAD)"
+export KANE_COMMIT
 cd "$(deploy_dir)"
 docker compose --env-file "$ENV_FILE" up -d --build --remove-orphans
 docker image prune -f >/dev/null

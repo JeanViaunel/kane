@@ -10,6 +10,11 @@ RUN pip install -r requirements.txt
 COPY kane ./kane
 COPY migrations ./migrations
 
+# Which commit this image was built from. update.sh passes it; the daily ops summary shows it, so a server that
+# still runs old code is visible.
+ARG KANE_COMMIT=unknown
+ENV KANE_COMMIT=$KANE_COMMIT
+
 RUN useradd --system --uid 10001 --no-create-home kane
 USER kane
 
