@@ -139,7 +139,9 @@ The addresses to give Meta:
 If Meta's **Verify and save** fails with an error 403, Cloudflare's bot protection is stopping Meta:
 Cloudflare dashboard > your domain > **Security > Bots**, turn **Bot Fight Mode** off, and try again.
 
-Only those addresses and the seller report links are open to the internet. Everything else answers 404.
+Open to the internet: those two addresses, the seller links (`/r/...` data and report, `/p/...` loan page), the
+health check, and `/admin`, which needs a one-time sign-in link. Everything else answers 404. Which paths are open
+is in one file for both setups: `deploy/common/kane-routes.caddy`.
 
 ## 6. Backups (10 minutes)
 
@@ -158,6 +160,9 @@ Only those addresses and the seller report links are open to the internet. Every
 The Pi also keeps the last 3 nightly copies in `/var/backups/kane`. The Storage Box keeps 14 daily,
 8 weekly and 6 monthly copies.
 
+That means a notebook a seller deleted stays in old copies for up to about 190 days. To change how long, see
+"Backups and what delete everything means" in `docs/Kane-Setup-Guide.md`, which also has the restore drill.
+
 ## After a power cut
 
 A Pi 5 starts by itself when power comes back, Docker starts Kanè, and the tunnel reconnects. Nothing
@@ -175,6 +180,8 @@ to do. If the Pi ever freezes, the hardware watchdog restarts it within a few mi
 | See when backups ran | `systemctl list-timers kane-backup` and `journalctl -u kane-backup` |
 | Restore the newest local copy | `sudo /opt/kane/app/deploy/common/restore.sh` (type RESTORE to confirm) |
 | Restore from the Storage Box | `sudo /opt/kane/app/deploy/common/restore.sh latest` |
+| A sign-in link for the admin page | same folder as the log commands: `docker compose --env-file /opt/kane/.env exec app python -m kane.admin_link` |
+| Check from the outside that every link works | `/opt/kane/app/deploy/common/smoke.sh` |
 | Change a setting | `nano /opt/kane/.env`, then `docker compose --env-file /opt/kane/.env up -d` |
 | Check the Pi's temperature | `vcgencmd measure_temp` (under 70 °C is fine) |
 

@@ -70,7 +70,9 @@ pilot start and move to the Pi later: the backup moves the data across (`deploy/
 
 ## Step 4. The Pi, Cloudflare and backups account (Fri, Dec 18)
 
-1. **GitHub**: done. The code is in your private repository `JeanViaunel/kane` on the `main` branch.
+1. **GitHub**: done. The code is in your repository `JeanViaunel/kane` on the `main` branch. GitHub listed it as
+   **public** on December 21, 2026. If it should be private: repository **Settings > General > Danger Zone >
+   Change repository visibility**. The Pi's deploy key works either way.
 2. **Order the Pi hardware**: the list with rough prices is at the top of `deploy/raspberry-pi/README.md`
    (Raspberry Pi 5 4 GB, the 256 GB SSD kit, the official 27 W power supply, Active Cooler, a case that fits the
    M.2 HAT+, a USB-to-M.2 adapter, an Ethernet cable, and if you like a small UPS).
@@ -119,11 +121,13 @@ Follow `deploy/raspberry-pi/README.md` in the repository, sections 1 to 6. In sh
    | `WHATSAPP_APP_SECRET` | App secret from Step 5.6 |
    | `WHATSAPP_ACCESS_TOKEN` | Permanent token from Step 5.5 |
    | `WHATSAPP_PHONE_NUMBER_ID` | Phone number ID from Step 5.6 |
-   | `ALLOWED_NUMBERS` | Your own WhatsApp number for now, like `+886912345678` |
+   | `ALLOWED_NUMBERS` | Your own WhatsApp number for now, like `+886912345678`. Empty lets nobody in; `*` lets everyone in |
    | `ANTHROPIC_API_KEY` | Key from Step 3 |
    | `ASSEMBLYAI_API_KEY` | Leave empty (voice notes then get "please type it"), or an AssemblyAI key |
 
    Leave `WHATSAPP_SEND_MODE` as `log` for now: Kanè stores replies but sends nothing yet.
+   Fill `WHATSAPP_APP_SECRET` before you connect the webhook: without it Kanè refuses every call from Meta (401),
+   in `log` mode too. `APP_SECRET` is written by `make-env.sh`; Kanè does not start without it.
    `make-env.sh` prints the **verify token**; keep it for 6.6.
 5. Start it: `cd /opt/kane/app/deploy/raspberry-pi && docker compose --env-file /opt/kane/.env up -d --build`.
    Then open `https://kane.yourdomain.com/healthz`. It should say `{"ok": true}`.
@@ -197,7 +201,9 @@ with one dot per round. The new replies need the same native-speaker check as th
    death, so this is the alert that covers a power cut.
 3. **A second lock on the admin page (optional).** In Cloudflare Zero Trust, add an Access application for
    `kane.yourdomain.com/admin*` that allows only your email. The page already needs a one-time sign-in link; this
-   adds an email check in front of it.
+   adds an email check in front of it. On the Hetzner server, which has no Cloudflare in front, set
+   `KANE_ADMIN_IPS` in `/opt/kane/.env` to the addresses allowed to open `/admin` (for example your home address,
+   as `203.0.113.7/32`); everyone else gets 404 there.
 
 **What you get:**
 
@@ -205,11 +211,15 @@ with one dot per round. The new replies need the same native-speaker check as th
   against the same hours the day before: sellers, active sellers, messages, sales, how many are still active a
   week after joining, reports opened, cost, and a health line. A seller counts as active on a day they sent any message.
 - **🔴 Alerts**, and a **🟢** message when the problem goes away: failed background jobs, model errors, messages
-  waiting more than 15 minutes, replies or voice notes failing, spend past the daily cap, and no seller message for
-  6 hours in the Haiti afternoon although sellers wrote that week (usually the webhook or the tunnel).
+  waiting more than 15 minutes, replies or voice notes failing, spend past the daily budget (`DAILY_LLM_BUDGET_USD`,
+  1 USD unless you change it) or the daily cap, and no seller message for 6 hours in the Haiti afternoon although
+  sellers wrote that week (usually the webhook or the tunnel).
+- The daily summary ends with **🔖 Running code** and the commit the server was started from. If it does not match
+  the newest commit on `main`, run `update.sh`.
 - **The admin page** at `https://kane.yourdomain.com/admin`: today's numbers, 30-day charts, health, the seller list
   with pause and block, invite codes, and the switches. Send `/admin` in the ops chat for a sign-in link; it works
-  once, for 10 minutes, and the sign-in lasts 12 hours. The page shows names, masked numbers and counts, never what sellers wrote.
+  once, for 10 minutes, and the sign-in lasts 12 hours. Without the ops chat, on the server:
+  `docker compose --env-file /opt/kane/.env exec app python -m kane.admin_link`. The page shows names, masked numbers and counts, never what sellers wrote.
 
 **Commands in the ops chat:**
 
@@ -219,7 +229,7 @@ with one dot per round. The new replies need the same native-speaker check as th
 | `/admin` | a sign-in link for the admin page |
 | `/invite Mache Kafou 20 14` | a new invite code for Mache Kafou, 20 uses, valid 14 days (both numbers optional) |
 | `/codes` | every code, how many joined with it and its state |
-| `/endcode MACHE-KAFOU-7Q4` | stop a code |
+| `/endcode MACHE-KAFOU-7Q4X2M` | stop a code |
 | `/mode invite` | who can sign up: `allowlist`, `invite`, or `open 20` (anyone, at most 20 new a day) |
 | `/rules on` | everyone on the built-in rules parser, no model calls (also switches on by itself past `DAILY_SPEND_CAP_USD`) |
 | `/hold on` | Kanè keeps reading but sends nothing to sellers; held replies are never sent later |
@@ -241,6 +251,32 @@ select * from job_failures order by created_at desc limit 20;
 ```
 
 Send me the patterns (new product names, spellings, number words) and I'll add them as aliases.
+
+**Putting new code live.** `/opt/kane/app/deploy/common/update.sh` pulls `main`, rebuilds, applies new database
+changes, waits for Kanè to report healthy, and then checks from the outside that each kind of link Kanè sends
+(webhook, data link, loan page, admin sign-in, privacy page) gets through the proxy. If that last check fails it
+says which address failed. Before you run it, look at the **Actions** tab of the repository on GitHub: the tests
+run there at every push, and a red mark means the code should not go live.
+
+**Backups and what "delete everything" means.** The Storage Box keeps 14 daily, 8 weekly and 6 monthly copies,
+so a notebook a seller deleted stays in old copies for up to about 190 days; Kanè tells her that number when she
+deletes and on the privacy page. To shorten it, change `KEEP_DAILY`, `KEEP_WEEKLY` and `KEEP_MONTHLY` in
+`/opt/kane/backup.env` and set `BACKUP_RETENTION_DAYS` in `/opt/kane/.env` to the same number of days (for a
+7-day promise: `KEEP_DAILY=7`, the other two `0`, `BACKUP_RETENTION_DAYS=7`). `restore.sh` deletes again every
+notebook that was deleted after the copy it restores was made.
+
+**Restore drill (do it once before the pilot, and after any change to the backup scripts).**
+
+1. `sudo systemctl start kane-backup`, then `journalctl -u kane-backup -n 20`: the run ends without an error.
+2. From a test phone that is on `ALLOWED_NUMBERS`: sign up, send `2 diri 60`, run the backup again, then send
+   `EFASE TOUT`, `EFASE`, `WI EFASE`.
+3. `sudo /opt/kane/app/deploy/common/restore.sh latest`, type RESTORE. It stops the app, restores the newest
+   copy from the Storage Box, deletes again what was deleted since, and starts the app.
+4. Check: your own notebook is as it was, and the test phone's notebook is **not** back
+   (`docker compose --env-file /opt/kane/.env exec app python -m kane.redelete --list` shows the deletion).
+
+The same sequence runs as an automated test against a real Postgres and a real restic repository
+(`tests/test_backup_restore.py`). It has not been run on the server itself yet.
 
 ## What to send me when you're done
 

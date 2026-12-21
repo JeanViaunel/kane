@@ -106,7 +106,9 @@ The addresses to give Meta:
 - Webhook callback URL: `https://kane.yourdomain.com/webhooks/whatsapp`
 - Privacy policy URL: `https://kane.yourdomain.com/privacy`
 
-Only those addresses and the seller report links are open to the internet. Everything else answers 404.
+Open to the internet: those two addresses, the seller links (`/r/...` data and report, `/p/...` loan page), the
+health check, and `/admin`, which needs a one-time sign-in link. Everything else answers 404. Which paths are open
+is in one file for both setups: `deploy/common/kane-routes.caddy`.
 
 ## 5. Backups (10 minutes)
 
@@ -125,6 +127,9 @@ Only those addresses and the seller report links are open to the internet. Every
 The server also keeps the last 3 nightly copies in `/var/backups/kane`. The Storage Box keeps 14 daily,
 8 weekly and 6 monthly copies.
 
+That means a notebook a seller deleted stays in old copies for up to about 190 days. To change how long, see
+"Backups and what delete everything means" in `docs/Kane-Setup-Guide.md`, which also has the restore drill.
+
 ## Everyday commands
 
 | To | Run |
@@ -136,6 +141,8 @@ The server also keeps the last 3 nightly copies in `/var/backups/kane`. The Stor
 | See when backups ran | `systemctl list-timers kane-backup` and `journalctl -u kane-backup` |
 | Restore the newest local copy | `sudo /opt/kane/app/deploy/common/restore.sh` (type RESTORE to confirm) |
 | Restore from the Storage Box | `sudo /opt/kane/app/deploy/common/restore.sh latest` |
+| A sign-in link for the admin page | same folder as the log commands: `docker compose --env-file /opt/kane/.env exec app python -m kane.admin_link` |
+| Check from the outside that every link works | `/opt/kane/app/deploy/common/smoke.sh` |
 | Change a setting | `nano /opt/kane/.env`, then `docker compose --env-file /opt/kane/.env up -d` |
 
 The server installs security updates by itself and restarts at 08:00 UTC (3 AM in Haiti) when an update needs it.

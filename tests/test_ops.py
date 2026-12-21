@@ -416,3 +416,21 @@ async def test_the_ops_chat_can_still_use_the_seller_menu(db, monkeypatch):
         await telegram._handle({"message": {"message_id": 1, "chat": {"id": 77, "type": "private"}, "from": {}, "text": text}})
     assert to_ops == ["/admin", "/stats", "/rules on"]
     assert to_kane == ["konbyen m fè jodi a?", "rapò", "taux du jour", "2 diri 60"]
+
+
+async def test_the_admin_link_command_named_in_the_docs_exists_and_its_link_signs_in(db, monkeypatch):
+    """Review finding 24: kane/admin.py pointed at `python -m kane.admin_link`, which did not exist."""
+    from kane import admin_link
+    from kane.config import get_settings
+
+    async def keep_pool_open():                                        # the command closes the pool; the tests share it
+        return None
+    monkeypatch.setattr(admin_link, "close_pool", keep_pool_open)
+    url = await admin_link.main()
+    token = url.rsplit("/admin/login/", 1)[1]
+    assert url.startswith(get_settings().public_base_url) and len(token) >= 24
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(f"/admin/login/{token}")).status_code == 200          # asks before signing in
+        r = await client.post(f"/admin/login/{token}")
+        assert r.status_code == 303 and "set-cookie" in r.headers
+        assert (await client.post(f"/admin/login/{token}")).status_code == 403         # once

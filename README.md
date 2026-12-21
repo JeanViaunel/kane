@@ -1,6 +1,7 @@
 # Kanè (pilot)
 
-Kanè is a sales notebook on WhatsApp for small traders in Haiti. A seller texts or sends a voice note
+Kanè is a sales notebook in a chat for small traders in Haiti. It was designed for WhatsApp and runs the same
+conversation on Telegram and SMS (see Channels). A seller texts or sends a voice note
 like `2 diri 1 lwil 100`; Kanè reads it, replies `Anrejistre ✓ 2 diri, 1 lwil = 100 goud`, and keeps the
 record. Every evening the seller gets a summary. Kanè also keeps a credit list ("who owes me"), writes
 reminders the seller can forward to a customer, gives a 24-hour link to download all the data, and
@@ -12,19 +13,30 @@ pilot of 20 sellers from **Thursday, December 24, 2026**, review on **Thursday, 
 ## How it works
 
 ```
-WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
-                         │  1. check Meta's signature, store the raw message (never changed)
-                         │  2. Claude Haiku 5.5 reads it into JSON (Sonnet 5.5 if unsure; rules parser if the API is down)
-                         │  3. resolve products, customers and currency; write sales and debts to Postgres
+WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)          Telegram, SMS: polled, then the same steps
+                         │  1. check Meta's signature (always), store the raw message in its own transaction
+                         │     and only then answer 200: a message is in the log before anything can go wrong
+                         │  2. the model reads it into JSON with no database connection held
+                         │     (Claude Haiku 5.5; Sonnet 5.5 if unsure; rules parser if the API is down)
+                         │  3. one short transaction: resolve products, customers and currency; write sales and debts
                          │  4. reply with what was recorded, or ask one short question
                          ▼
-                      Postgres  <── scheduler (every minute): daily summaries, parse retries, resends
+                      Postgres  <── scheduler (every minute, each job on its own): daily summaries, retries of
+                                    messages that failed (3 tries), resends of replies that failed (3 tries)
 ```
+
+If step 2 or 3 fails, the message stays stored, the seller gets "Got it, I'll process it shortly", and the retry
+job takes it from there (`kane/conversation.py`: `receive`, `process`, `retry_pending_parses`).
 
 - **Totals always come from the database**, never from the model. The model only turns words into fields;
   every amount it returns must appear in the message, or it is dropped.
 - **Small talk is the one exception to fixed texts** (`kane/smalltalk.py`, DeepSeek only): greetings and unclear messages get
-  a short model-written reply in the seller's chosen language.
+  a short model-written reply in the seller's chosen language. Not on WhatsApp unless `SMALLTALK_ON_WHATSAPP=true`: its
+  rules for business accounts do not allow open chat with a model.
+- **Nothing a voice note says is saved before a typed yes.** It is read back first, an answer to Kanè's own question
+  included.
+- **Money is never recorded on a guess.** A payment under a name that is only close to one on record, or a cancel
+  that could mean two sales, gets a question first.
 - **Guardrails**: off-topic, harmful, privacy and distress messages get a fixed text. Model replies with invented numbers,
   links, code or "I saved it" are dropped. Chat stops for the day after 5 refusals or 30 replies; messages over
   `MAX_MESSAGE_CHARS` are refused; past `DAILY_LLM_BUDGET_USD` the rules parser takes over. Test them after any prompt or
@@ -53,7 +65,12 @@ WhatsApp ──webhook──> FastAPI (/webhooks/whatsapp)
 | `kane/summary.py` | Daily summary |
 | `kane/export.py` | Signed 24-hour data links, data page, CSV, delete everything |
 | `kane/catalog.py` | Every message Kanè sends, in Kreyòl and English (**needs a native speaker's review**) |
-| `kane/whatsapp.py`, `kane/outbound.py` | WhatsApp Cloud API in and out; costs, quiet hours, 24-hour window |
+| `kane/whatsapp.py`, `kane/outbound.py`, `kane/sending.py` | WhatsApp Cloud API in and out; costs, quiet hours, 24-hour window; failed replies sent again, once each |
+| `kane/telegram.py`, `kane/sms.py`, `kane/smscode.py` | Telegram and SMS (both polled); one-time codes for SMS numbers |
+| `kane/masking.py` | Keeps known names and phone numbers out of what goes to the model provider |
+| `kane/ops.py`, `kane/admin.py`, `kane/admin_link.py` | Alerts, the daily ops summary, the admin page and its sign-in link |
+| `kane/redelete.py` | Deletes again, after a restore, every notebook a seller had deleted |
+| `.github/workflows/tests.yml` | Runs the tests on GitHub at every push |
 | `kane/stt.py` | Voice notes through OpenAI (Kreyòl, French, English), or AssemblyAI or DeepSeek (optional) |
 | `migrations/*.sql` | Database schema and seeded products (`python -m kane.migrate`) |
 | `tests/` | Unit tests, conversation tests against Postgres, the Kreyòl sample set |
@@ -70,7 +87,7 @@ Needs Python 3.13 and Postgres 16 with the `pg_trgm` extension available.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env            # then edit DATABASE_URL; leave WHATSAPP_SEND_MODE=log
+cp .env.example .env            # then edit DATABASE_URL, set KANE_DEV=true; leave WHATSAPP_SEND_MODE=log
 export $(grep -v '^#' .env | xargs)
 python -m kane.migrate
 uvicorn kane.main:app --reload
@@ -96,7 +113,9 @@ Replies go to the channel the message came from; the daily summary goes to the o
 ```bash
 createdb kane_test
 export TEST_DATABASE_URL=postgresql://localhost/kane_test
-pytest                                   # 44 tests: unit, conversations, Kreyòl samples
+pytest                                   # unit tests, conversations against Postgres, the Kreyòl samples, and two drills
+                                         # (requests through Caddy; backup, delete, restore) that need caddy and restic
+                                         # installed and are skipped without them
 DATABASE_URL=postgresql://localhost/kane python scripts/simulate.py --report ../e2e-results.md
 PARSER_MODE=claude ANTHROPIC_API_KEY=... python scripts/eval_parser.py     # real Claude on the 60 samples, about 1 US cent
 ```
@@ -106,13 +125,23 @@ PARSER_MODE=claude ANTHROPIC_API_KEY=... python scripts/eval_parser.py     # rea
 1. A Kreyòl speaker reviews `kane/catalog.py` (every reply) and `tests/data/kreyol_samples.jsonl` (the expected answers).
 2. Run `scripts/eval_parser.py` with the real key; aim for 90% or more fully right.
 3. Put the 20 sellers' numbers in `ALLOWED_NUMBERS`, so anyone else who finds the number gets a polite "not yet".
+   An empty list lets nobody in; `*` lets everyone in.
 
 Deploying: see `docs/Kane-Setup-Guide.md` (Raspberry Pi first, Hetzner as the fallback).
 
 ## Data and privacy
 
-- All seller tables cascade from `sellers`, so DELETE EVERYTHING removes every row in one statement;
-  the audit log keeps only a hash of the phone number and row counts.
-- Phone numbers are masked in logs.
-- The data link is signed with `APP_SECRET` and expires after 24 hours.
+- All seller tables cascade from `sellers`, so DELETE EVERYTHING removes every row in one statement. The audit log
+  keeps row counts and a keyed tag of the phone number (an HMAC with a key from `APP_SECRET`), not the number and
+  not a plain hash of it.
+- Backups keep a deleted notebook until they age out (`KEEP_*` in `/opt/kane/backup.env`; tell sellers the same
+  number of days in `BACKUP_RETENTION_DAYS`). A restore deletes again everything sellers had deleted
+  (`deploy/common/restore.sh`, `python -m kane.redelete`).
+- Names already in a seller's notebook and phone numbers are replaced by stand-ins before text goes to the model
+  provider (`MASK_NAMES`, `kane/masking.py`). A name written for the first time goes as written; `/privacy` says so.
+- Phone numbers are masked in logs; link tokens are cut out of the proxy's access log.
+- The data link is signed with `APP_SECRET`, expires after 24 hours, and stops working when a newer link is made
+  or the notebook is deleted.
+- The server refuses to start without an `APP_SECRET` of 32 characters or more (unless `KANE_DEV=true`), and
+  refuses every webhook call without Meta's signature.
 - `/privacy` serves the privacy page Meta asks for when the app goes live.

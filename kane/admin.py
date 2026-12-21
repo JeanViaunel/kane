@@ -1,7 +1,8 @@
 """The admin page at /admin: usage numbers, health, sellers, invite codes and the switches.
 
 Sign-in: send /admin to the Kanè bot from the ops Telegram chat (OPS_TELEGRAM_CHAT_ID), or run
-`python -m kane.admin_link` on the server. Either gives a link that works once, for 10 minutes. It sets a
+`docker compose --env-file /opt/kane/.env exec app python -m kane.admin_link` on the server. Either gives a link
+that works once, for 10 minutes. It sets a
 signed cookie for ADMIN_SESSION_HOURS. Put Cloudflare Access in front of /admin as a second lock (setup guide).
 The page shows names, masked numbers and counts, never message text. Every change is written to audit_log.
 """
