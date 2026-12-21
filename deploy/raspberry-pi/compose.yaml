@@ -45,6 +45,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../common/kane-routes.caddy:/etc/caddy/kane-routes.caddy:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

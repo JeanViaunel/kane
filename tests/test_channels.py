@@ -224,3 +224,21 @@ async def test_page_chats_on_the_home_network_only(db, env):
         assert (await b.get("/test")).status_code == 404
     async with browser(**{"CF-Connecting-IP": "203.0.113.5"}) as b:
         assert (await b.get("/test")).status_code == 404
+
+
+async def test_page_does_not_trust_the_host_header(db, env):
+    """Review finding 20: the Host header is whatever the visitor types. The address the request came from is not."""
+    env(TEST_PAGE_ENABLED="true")
+
+    def visitor(address: str, host: str):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(address, 51000)), base_url=f"http://{host}")
+    async with visitor("203.0.113.9", "localhost:8000") as b:           # from the internet, claiming to be local
+        assert (await b.get("/test")).status_code == 404
+        assert (await b.post("/test/messages", json={"text": "Bonjou"})).status_code == 404
+    async with visitor("203.0.113.9", "192.168.1.10:8000") as b:
+        assert (await b.get("/test")).status_code == 404
+    async with visitor("192.168.1.23", "kane.local:8000") as b:         # a phone on the home network
+        assert (await b.get("/test")).status_code == 200
+    async with visitor("::1", "localhost:8000") as b:
+        assert (await b.get("/test")).status_code == 200
+    assert await qval("select count(*) from sellers") == 0

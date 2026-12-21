@@ -47,8 +47,11 @@ services:
     environment:
       KANE_DOMAIN: ${KANE_DOMAIN:?set KANE_DOMAIN in /opt/kane/.env}
       CADDY_TLS: ${CADDY_TLS:-}
+      # Optional second lock on /admin: the addresses or ranges allowed to open it, separated by spaces.
+      KANE_ADMIN_IPS: ${KANE_ADMIN_IPS:-0.0.0.0/0 ::/0}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../common/kane-routes.caddy:/etc/caddy/kane-routes.caddy:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

@@ -17,4 +17,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"
 
-CMD ["sh", "-c", "python -m kane.migrate && exec uvicorn kane.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --workers 1"]
+# Forwarded headers (the visitor's address and https) are believed only when they come from the proxy next to
+# the app: Docker's private networks, where Caddy lives. Never '*': anyone who reached the port could set them.
+ENV FORWARDED_ALLOW_IPS="127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+# One worker: kane/conversation.py keeps each seller's messages in order inside the process.
+CMD ["sh", "-c", "python -m kane.migrate && exec uvicorn kane.main:app --host 0.0.0.0 --port 8000 --proxy-headers --workers 1"]

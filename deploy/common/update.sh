@@ -14,7 +14,12 @@ docker image prune -f >/dev/null
 echo -n "Waiting for Kanè to report healthy"
 for _ in $(seq 1 30); do
   state="$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose --env-file "$ENV_FILE" ps -q app)" 2>/dev/null || true)"
-  if [[ "$state" == "healthy" ]]; then echo " ... healthy."; exit 0; fi
+  if [[ "$state" == "healthy" ]]; then
+    echo " ... healthy."
+    # The app is up. Now check from the outside that every kind of link Kanè sends gets through the proxy.
+    "$APP_DIR/deploy/common/smoke.sh" || { echo "Kanè is running, but the check from the outside failed (see above)." >&2; exit 1; }
+    exit 0
+  fi
   echo -n "."; sleep 2
 done
 echo " ... not healthy yet. Look at: docker compose --env-file $ENV_FILE logs --tail 50 app" >&2

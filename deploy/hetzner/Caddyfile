@@ -1,25 +1,9 @@
 # Caddy gets and renews a Let's Encrypt certificate for KANE_DOMAIN by itself.
 # The domain's A record must point at the server before the first start.
+# Which paths are public is decided in ../common/kane-routes.caddy.
+import kane-routes.caddy
+
 {$KANE_DOMAIN} {
 	{$CADDY_TLS}
-	encode gzip
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy no-referrer
-		-Server
-	}
-	# Only what Meta and sellers need. Everything else answers 404.
-	@public path /webhooks/whatsapp /r/* /privacy /healthz
-	handle @public {
-		reverse_proxy app:8000
-	}
-	handle {
-		respond "Not found" 404
-	}
-	log {
-		output stdout
-		format console
-	}
+	import kane_routes
 }

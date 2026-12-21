@@ -1,29 +1,13 @@
 # Caddy only filters paths here. HTTPS is Cloudflare's job, so Caddy listens on plain port 80
 # inside the Docker network, where only cloudflared can reach it.
+# Which paths are public is decided in ../common/kane-routes.caddy.
 {
 	auto_https off
 	admin off
 }
 
-:80 {
-	encode gzip
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy no-referrer
-		-Server
-	}
-	# Only what Meta and sellers need. Everything else answers 404.
-	@public path /webhooks/whatsapp /r/* /privacy /healthz
-	handle @public {
-		reverse_proxy app:8000
-	}
-	handle {
-		respond "Not found" 404
-	}
-	log {
-		output stdout
-		format console
-	}
+import kane-routes.caddy
+
+:{$KANE_HTTP_PORT:80} {
+	import kane_routes
 }

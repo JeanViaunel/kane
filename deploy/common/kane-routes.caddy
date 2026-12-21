@@ -1,0 +1,51 @@
+# What the outside may reach, for both setups (imported by deploy/hetzner/Caddyfile and
+# deploy/raspberry-pi/Caddyfile, so the two can't drift apart). Everything not listed here answers
+# 404 from Caddy and never reaches the app: /test, /readyz and anything new stay private by default.
+#
+# When a link Kanè sends starts with a new path, add the path here and to deploy/common/smoke.sh.
+(kane_routes) {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# Meta's webhook, the sellers' data and report links (/r), the loan pages they show a lender (/p),
+	# the privacy page and the health check.
+	@public path /webhooks/whatsapp /r/* /p/* /privacy /healthz
+	handle @public {
+		reverse_proxy {$KANE_UPSTREAM:app:8000}
+	}
+
+	# The admin page. The app itself asks for a one-time sign-in link from the ops chat and a signed
+	# session cookie. KANE_ADMIN_IPS is a second lock for a server with its own public address: the
+	# addresses or ranges that may open it at all, separated by spaces. On the Raspberry Pi setup every
+	# request arrives from the tunnel, so the second lock there is Cloudflare Access (see the setup guide).
+	@admin {
+		path /admin /admin/*
+		remote_ip {$KANE_ADMIN_IPS:0.0.0.0/0 ::/0}
+	}
+	handle @admin {
+		reverse_proxy {$KANE_UPSTREAM:app:8000}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+
+	# The links above carry a secret token in their path. The access log keeps the path without it,
+	# so someone who can read the logs can't open a seller's data, a loan page or the admin sign-in.
+	log {
+		output stdout
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp "^/(r|p|admin/login)/[^/?]+" "/${1}/[token]"
+				request>headers>Referer delete
+			}
+		}
+	}
+}
