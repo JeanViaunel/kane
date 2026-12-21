@@ -20,8 +20,9 @@ os.environ["PARSER_MODE"] = "rules"
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["WHATSAPP_SEND_MODE"] = "log"
 os.environ["WHATSAPP_APP_SECRET"] = "test-app-secret"
-os.environ["APP_SECRET"] = "test-secret"
-os.environ["ALLOWED_NUMBERS"] = ""
+os.environ["APP_SECRET"] = "test-only-app-secret-0123456789abcdef"
+os.environ["WHATSAPP_VERIFY_TOKEN"] = "test-verify-token"
+os.environ["ALLOWED_NUMBERS"] = "*"          # every phone may sign up in the tests; an empty list is nobody
 
 from kane import catalog, clock, conversation, parser  # noqa: E402
 from kane.config import reset_settings  # noqa: E402

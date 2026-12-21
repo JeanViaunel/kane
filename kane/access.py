@@ -1,7 +1,7 @@
 """Who may start using Kanè, and the switches the admin page and the ops commands change.
 
 Sign-up modes (app setting "signup_mode", default SIGNUP_MODE):
-  allowlist  only ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS (an empty phone list lets everyone in, as before)
+  allowlist  only ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS (an empty list lets nobody in; * lets everyone in)
   invite     the listed people, plus anyone whose first message carries a valid invite code
   open       anyone, up to signup_daily_cap new sellers a day (Haiti time); past it, "come back tomorrow"
 A valid invite code always lets someone in, whatever the mode, and records where they came from.
@@ -175,7 +175,7 @@ def _listed(channel: str, address: str) -> bool:
     if channel == "telegram":
         ids = s.allowed_telegram
         return "*" in ids or address.removeprefix("tg:") in ids
-    return address in s.allowed
+    return "*" in s.allowed or address in s.allowed
 
 
 async def admit(conn, channel: str, address: str, text: str | None) -> tuple[bool, str, dict | None]:
@@ -191,10 +191,7 @@ async def admit(conn, channel: str, address: str, text: str | None) -> tuple[boo
         return True, "list", None
     mode = await signup_mode(conn)
     if mode == "allowlist":
-        # Unchanged first-version rule: an empty ALLOWED_NUMBERS lets every phone in (Telegram stays closed).
-        if channel != "telegram" and not s.allowed:
-            return True, "open", None
-        return False, "not_enrolled", None
+        return False, "not_enrolled", None     # an empty list is nobody, on every channel
     if mode == "invite":
         return False, ("code_not_valid" if code is not None else "need_code"), None
     start, end = day_bounds(local_day())

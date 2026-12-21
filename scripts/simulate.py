@@ -29,6 +29,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("WHATSAPP_SEND_MODE", "log")
 os.environ.setdefault("WHATSAPP_APP_SECRET", "simulate-app-secret")
+os.environ.setdefault("WHATSAPP_VERIFY_TOKEN", "simulate-verify-token")
+os.environ.setdefault("ALLOWED_NUMBERS", "*")
+os.environ.setdefault("KANE_DEV", "true")
 os.environ.setdefault("SCHEDULER_ENABLED", "false")
 os.environ.setdefault("PARSER_MODE", "claude" if os.environ.get("ANTHROPIC_API_KEY") else "rules")
 

@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["WHATSAPP_SEND_MODE"] = "log"
-os.environ["ALLOWED_NUMBERS"] = ""
+os.environ["ALLOWED_NUMBERS"] = "*"
 os.environ["DAILY_LLM_BUDGET_USD"] = "0"
 
 from kane import catalog, conversation  # noqa: E402

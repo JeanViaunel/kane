@@ -20,7 +20,7 @@ def is_allowed(channel: str, address: str) -> bool:
         # Anyone can find a bot, so an empty list means nobody. "*" opens it to everyone.
         ids = s.allowed_telegram
         return "*" in ids or address.removeprefix(TELEGRAM_PREFIX) in ids
-    return not s.allowed or address in s.allowed
+    return "*" in s.allowed or address in s.allowed     # an empty list means nobody here too
 
 
 async def send(channel: str, address: str, body: str, buttons: list[list[str]] | None = None) -> tuple[str, str | None]:

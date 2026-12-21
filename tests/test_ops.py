@@ -69,7 +69,8 @@ async def code(source="Mache Kafou", **kw):
 
 # --- who can sign up -----------------------------------------------------------------------
 
-async def test_invite_mode_needs_a_valid_code(db, sent):
+async def test_invite_mode_needs_a_valid_code(db, sent, env):
+    env(ALLOWED_NUMBERS="")
     await setting("signup_mode", {"mode": "invite"})
     stranger = Chat("+50937000009")
     assert "invite codes" in await stranger.say("Bonjou")
@@ -86,6 +87,7 @@ async def test_invite_mode_needs_a_valid_code(db, sent):
 
 
 async def test_a_stopped_code_and_listed_numbers(db, sent, env):
+    env(ALLOWED_NUMBERS="")
     await setting("signup_mode", {"mode": "invite"})
     row = await code()
     async with transaction() as c:
@@ -95,7 +97,8 @@ async def test_a_stopped_code_and_listed_numbers(db, sent, env):
     assert "Welcome" in await Chat("+50937000004").say("Bonjou")      # the list still works in invite mode
 
 
-async def test_open_mode_has_a_daily_cap(db, sent):
+async def test_open_mode_has_a_daily_cap(db, sent, env):
+    env(ALLOWED_NUMBERS="")
     await setting("signup_mode", {"mode": "open"})
     await setting("signup_daily_cap", {"n": 1})
     assert "Welcome" in await Chat("+50937000001").say("Bonjou")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,7 +10,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from . import admin, clock, conversation, export, loanpage, ops, outbound, rates, report, sms, stt, summary, telegram, testpage, tools_flow, whatsapp
-from .config import get_settings
+from .config import get_settings, startup_problems
 from .db import advisory_key, close_pool, fetchone, open_pool, transaction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -56,6 +57,13 @@ async def _scheduler_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    problems = startup_problems()
+    if problems:
+        for p in problems:
+            log.critical("refusing to start: %s", p)
+        raise RuntimeError("Kanè is not configured safely: " + "; ".join(problems))
+    if not get_settings().wa_app_secret:
+        log.warning("WHATSAPP_APP_SECRET is empty: the WhatsApp webhook refuses every call until it is set")
     await open_pool()
     loops = [_scheduler_loop, rates.loop] if get_settings().scheduler_enabled else []
     loops += [channel.poll_loop for channel in (telegram, sms) if channel.enabled()]
@@ -87,7 +95,8 @@ async def readyz():
 @app.get("/webhooks/whatsapp")
 async def verify(request: Request):
     q = request.query_params
-    if q.get("hub.mode") == "subscribe" and q.get("hub.verify_token") == get_settings().wa_verify_token:
+    token = get_settings().wa_verify_token
+    if token and q.get("hub.mode") == "subscribe" and hmac.compare_digest(q.get("hub.verify_token", "").encode(), token.encode()):
         return PlainTextResponse(q.get("hub.challenge", ""))
     raise HTTPException(403)
 
@@ -105,9 +114,10 @@ async def receive(request: Request, background: BackgroundTasks):
     s = get_settings()
     body = await request.body()
     sig = request.headers.get("X-Hub-Signature-256")
-    if s.wa_app_secret or s.wa_send_mode == "live":
-        if not whatsapp.verify_signature(body, sig, s.wa_app_secret):
-            raise HTTPException(401, "bad signature")
+    # Every call must carry Meta's signature, in every send mode. With no app secret nothing can be checked,
+    # so nothing is accepted: an unsigned webhook would let anyone write into a seller's notebook.
+    if not whatsapp.verify_signature(body, sig, s.wa_app_secret):
+        raise HTTPException(401, "bad signature")
     try:
         payload = await request.json()
     except Exception:

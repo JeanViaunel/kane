@@ -2,7 +2,16 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
+
+# Values that are published in this repository (old defaults and the .env.example placeholders): never real secrets.
+PLACEHOLDER_SECRETS = frozenset({"dev-only-secret-change-me", "change-me-to-a-long-random-string",
+                                 "dev-verify-token", "pick-any-random-string", "test-secret"})
+MIN_SECRET_CHARS = 32
+# Stands in for a missing APP_SECRET so nothing is ever signed with a known value. It changes at every start,
+# and outside development the app refuses to start without a real one (startup_problems).
+_EPHEMERAL_SECRET = secrets.token_hex(32)
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -21,10 +30,14 @@ def _float(name: str, default: float) -> float:
 class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", "postgresql://kane@localhost:5432/kane"))
     public_base_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/"))
-    app_secret: str = field(default_factory=lambda: os.environ.get("APP_SECRET", "dev-only-secret-change-me"))
+    # KANE_DEV=true is for a laptop: it lets the app start without a real APP_SECRET. Never set it on a server.
+    dev_mode: bool = field(default_factory=lambda: _bool("KANE_DEV", False))
+    # Signs the data links, the admin session and the delete records. No default: see startup_problems().
+    app_secret: str = field(default_factory=lambda: os.environ.get("APP_SECRET") or _EPHEMERAL_SECRET)
 
     # WhatsApp Cloud API (Meta)
-    wa_verify_token: str = field(default_factory=lambda: os.environ.get("WHATSAPP_VERIFY_TOKEN", "dev-verify-token"))
+    # Empty = Meta's webhook check (GET) is refused. The webhook itself (POST) always needs WHATSAPP_APP_SECRET.
+    wa_verify_token: str = field(default_factory=lambda: os.environ.get("WHATSAPP_VERIFY_TOKEN", ""))
     wa_app_secret: str = field(default_factory=lambda: os.environ.get("WHATSAPP_APP_SECRET", ""))
     wa_access_token: str = field(default_factory=lambda: os.environ.get("WHATSAPP_ACCESS_TOKEN", ""))
     wa_phone_number_id: str = field(default_factory=lambda: os.environ.get("WHATSAPP_PHONE_NUMBER_ID", ""))
@@ -32,7 +45,7 @@ class Settings:
     # log = store and print outbound messages, never call Meta (default, safe for dev and tests)
     # live = send through the Cloud API
     wa_send_mode: str = field(default_factory=lambda: os.environ.get("WHATSAPP_SEND_MODE", "log"))
-    # Comma-separated E.164 numbers allowed to use the service. Empty = everyone.
+    # Comma-separated E.164 numbers allowed to use the service. Empty = nobody, * = everyone (same rule as Telegram).
     # For the pilot, list the 20 sellers so a stranger who finds the number gets a polite "not yet".
     allowed_numbers: str = field(default_factory=lambda: os.environ.get("ALLOWED_NUMBERS", ""))
 
@@ -88,7 +101,7 @@ class Settings:
     rate_limit_per_day: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_DAY", "500")))
     export_link_hours: int = field(default_factory=lambda: int(os.environ.get("EXPORT_LINK_HOURS", "24")))
 
-    # Sign-up (access.py). allowlist = ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS only (empty phone list = everyone);
+    # Sign-up (access.py). allowlist = ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS only (an empty list = nobody);
     # invite = listed people plus anyone with a valid invite code; open = anyone, up to SIGNUP_DAILY_CAP new a day.
     # The admin page can change both; its choice wins over these defaults.
     signup_mode: str = field(default_factory=lambda: os.environ.get("SIGNUP_MODE", "allowlist"))
@@ -128,6 +141,23 @@ def get_settings() -> Settings:
     if _settings is None:
         _settings = Settings()
     return _settings
+
+
+def startup_problems(s: Settings | None = None) -> list[str]:
+    """Why the app must not start with these settings. Empty list = fine. Checked when the server starts."""
+    s = s or get_settings()
+    problems: list[str] = []
+    if s.dev_mode:
+        return problems
+    secret = os.environ.get("APP_SECRET", "")
+    if len(secret) < MIN_SECRET_CHARS or secret in PLACEHOLDER_SECRETS:
+        problems.append(f"APP_SECRET must be a random string of at least {MIN_SECRET_CHARS} characters "
+                        "(deploy/common/make-env.sh writes one; for a laptop set KANE_DEV=true instead)")
+    if s.wa_verify_token in PLACEHOLDER_SECRETS:
+        problems.append("WHATSAPP_VERIFY_TOKEN is a placeholder from the examples: use a random string or leave it empty")
+    if s.wa_send_mode == "live" and not s.wa_app_secret:
+        problems.append("WHATSAPP_SEND_MODE=live needs WHATSAPP_APP_SECRET, or every webhook call is refused")
+    return problems
 
 
 def reset_settings() -> None:
