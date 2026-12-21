@@ -100,6 +100,10 @@ class Settings:
     rate_limit_per_minute: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_MINUTE", "30")))
     rate_limit_per_day: int = field(default_factory=lambda: int(os.environ.get("RATE_LIMIT_PER_DAY", "500")))
     export_link_hours: int = field(default_factory=lambda: int(os.environ.get("EXPORT_LINK_HOURS", "24")))
+    # How long the backups keep a deleted notebook, in days: what the privacy page and the delete question tell
+    # sellers. It must match KEEP_DAILY / KEEP_WEEKLY / KEEP_MONTHLY in /opt/kane/backup.env (the defaults there,
+    # 14 daily + 8 weekly + 6 monthly, reach back about 190 days). 0 = there are no backups.
+    backup_retention_days: int = field(default_factory=lambda: int(os.environ.get("BACKUP_RETENTION_DAYS") or 190))
 
     # Sign-up (access.py). allowlist = ALLOWED_NUMBERS / ALLOWED_TELEGRAM_IDS only (an empty list = nobody);
     # invite = listed people plus anyone with a valid invite code; open = anyone, up to SIGNUP_DAILY_CAP new a day.

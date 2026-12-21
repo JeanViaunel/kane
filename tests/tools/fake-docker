@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Stands in for `docker` in tests/test_backup_restore.py: runs what backup.sh and restore.sh ask the "db" and
+# "app" containers to do against the local test Postgres, so the real scripts can be run from start to finish.
+set -euo pipefail
+[[ "${1:-}" == "compose" ]] || { echo "fake-docker: only compose is supported" >&2; exit 2; }
+shift
+while [[ "${1:-}" == --* ]]; do shift 2; done            # --env-file <file>
+verb="$1"; shift
+case "$verb" in
+  stop|start) echo "$verb $*" >> "$FAKE_DOCKER_LOG"; exit 0 ;;
+  exec)
+    [[ "$1" == "-T" ]] && shift
+    service="$1"; shift
+    [[ "$service" == "db" ]] || { echo "fake-docker: exec only knows db" >&2; exit 2; }
+    tool="$1"; shift
+    args=()
+    while [[ $# -gt 0 ]]; do                               # the container's user and database -> the test database
+      case "$1" in
+        -U) shift 2 ;;
+        -d) args+=(-d "$FAKE_DB_NAME"); shift 2 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    exec "$tool" -h "$FAKE_DB_HOST" -p "$FAKE_DB_PORT" -U "$FAKE_DB_USER" "${args[@]}" ;;
+  run)
+    while [[ "$1" == -* ]]; do shift; done                 # --rm -T --no-deps
+    [[ "$1" == "app" ]] || { echo "fake-docker: run only knows app" >&2; exit 2; }
+    shift
+    [[ "$1" == "python" ]] && shift
+    echo "run app python $*" >> "$FAKE_DOCKER_LOG"
+    exec "$FAKE_PYTHON" "$@" ;;
+  *) echo "fake-docker: unknown verb $verb" >&2; exit 2 ;;
+esac

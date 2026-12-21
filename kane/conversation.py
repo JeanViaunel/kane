@@ -34,7 +34,7 @@ from . import catalog as C
 from . import access, channels, clock, ledger, questions, rates, report, smalltalk, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
-from .export import delete_everything, export_url
+from .export import delete_everything, new_export_url, new_token
 from .normalize import currency_answer, UNIT_WORDS, money, norm_word, parse_clock, resolve_currency, to_htg
 from .outbound import Outbox
 from .parser import ParseContext, ParseOutcome, RulesOnlyParser, RunInfo, get_parser
@@ -1404,13 +1404,16 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
                            (cur, None if cur == "HTG" else cur, sid))
         await turn.say(C.t("settings_currency", currency=C.word(C.CURRENCY_NAMES[cur])))
     elif a == "export":
-        await turn.say(C.t("export_link", hours=get_settings().export_link_hours, url=export_url(sid)))
+        await turn.say(C.t("export_link", hours=get_settings().export_link_hours, url=await new_export_url(conn, sid)))
     elif a == "report":
         p, anchor = report.period_from_text(r.settings.value_text or turn.text, turn.seller)
         await turn.say(C.t("report_link", period=report.chat_label(p, anchor, turn.seller),
-                           url=report.report_url(sid, p, anchor), hours=get_settings().export_link_hours))
+                           url=report.report_url(sid, p, anchor, token=await new_token(conn, sid)),
+                           hours=get_settings().export_link_hours))
     elif a == "delete_all":
-        await ask(turn, "delete_confirm", {"stage": 1}, C.t("delete_confirm_1"))
+        days = get_settings().backup_retention_days
+        await ask(turn, "delete_confirm", {"stage": 1},
+                  C.t("delete_confirm_1") + ("\n" + C.t("delete_backups", days=days) if days > 0 else ""))
     elif a == "loan_page":
         await tools_flow.ask_loan_page(turn)
     elif a == "loan_page_off":

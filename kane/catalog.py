@@ -664,6 +664,10 @@ CATALOG.update({
         "Mwen jwenn {n} vant bò lè sa a:\n{options}\nKilès ladan yo? Reponn ak nimewo li.",
         "I found {n} sales around that time:\n{options}\nWhich one? Reply with its number.",
     ),
+    "delete_backups": (
+        "Kopi sekirite yo ap kenbe done yo jiska {days} jou ankò; apre sa yo disparèt nèt.",
+        "The backup copies keep the data for up to {days} more days; after that it is gone for good.",
+    ),
     "sale_time_none": (
         "Mwen pa jwenn vant bò {time}. Mwen pa chanje anyen.",
         "I couldn't find a sale around {time}. I changed nothing.",

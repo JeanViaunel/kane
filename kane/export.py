@@ -2,11 +2,13 @@
 
 Export: a signed link that works for EXPORT_LINK_HOURS and shows every sale, return, price and debt,
 with a CSV download. (Documented change: a link page instead of a WhatsApp document, so it works on
-any phone and needs no media upload.)
+any phone and needs no media upload.) A new link replaces the seller's earlier ones (sellers.link_version).
 
 Delete: after two confirmations, every row of the seller is removed at once (stronger than the 7-day
-window in §16.3). Only a hash of the phone number stays in the audit log, so staff can show the
-delete happened without keeping the number.
+window in §16.3). What stays in the audit log is a keyed tag of the phone number (deletion_tag): it lets
+staff show that the delete happened, and lets a restored backup delete the same notebook again
+(replay_deletions), but it can't be turned back into the number without the server's secret.
+Backups still hold the rows until they age out: the privacy page and the delete question say for how long.
 """
 from __future__ import annotations
 
@@ -17,12 +19,15 @@ import hmac
 import html
 import io
 import json
-import time as _time
 import uuid
+from datetime import datetime
+from typing import Iterable
+
+import psycopg
 
 from . import clock
 from .config import get_settings
-from .db import fetchall, fetchone
+from .db import _conninfo, fetchall, fetchone, fetchval
 from .ledger import debtors, fmt_amount, tz_of
 
 
@@ -34,15 +39,17 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def make_token(seller_id, hours: int | None = None) -> str:
+def make_token(seller_id, hours: int | None = None, version: int = 0) -> str:
     s = get_settings()
     exp = int(clock.now().timestamp()) + 3600 * (hours or s.export_link_hours)
-    body = f"{seller_id}.{exp}".encode()
+    body = f"{seller_id}.{exp}.{version}".encode()
     sig = hmac.new(s.app_secret.encode(), body, hashlib.sha256).digest()[:16]
     return _b64(body) + "." + _b64(sig)
 
 
-def read_token(token: str) -> uuid.UUID | None:
+def token_claims(token: str) -> tuple[uuid.UUID, int] | None:
+    """(seller id, link version) of a link that is signed by us and not expired. Links made before link
+    versions existed have none and count as version 0."""
     s = get_settings()
     try:
         b, sig = token.split(".", 1)
@@ -50,16 +57,39 @@ def read_token(token: str) -> uuid.UUID | None:
         good = hmac.new(s.app_secret.encode(), body, hashlib.sha256).digest()[:16]
         if not hmac.compare_digest(good, _unb64(sig)):
             return None
-        sid, exp = body.decode().split(".")
+        sid, exp, *rest = body.decode().split(".")
         if int(exp) < int(clock.now().timestamp()):
             return None
-        return uuid.UUID(sid)
+        return uuid.UUID(sid), int(rest[0]) if rest else 0
     except Exception:
         return None
 
 
-def export_url(seller_id) -> str:
-    return f"{get_settings().public_base_url.rstrip('/')}/r/{make_token(seller_id)}"
+def read_token(token: str) -> uuid.UUID | None:
+    claims = token_claims(token)
+    return claims[0] if claims else None
+
+
+async def seller_for_token(conn, token: str) -> dict | None:
+    """The seller a link opens, or None: bad signature, expired, notebook deleted, or replaced by a newer link."""
+    claims = token_claims(token)
+    if claims is None:
+        return None
+    seller = await fetchone(conn, "select * from sellers where id = %s", (claims[0],))
+    if seller is None or seller["link_version"] != claims[1]:
+        return None
+    return seller
+
+
+async def new_token(conn, seller_id) -> str:
+    """A fresh link token for this seller. Every link made before it stops working."""
+    version = await fetchval(conn, "update sellers set link_version = link_version + 1 where id = %s returning link_version",
+                             (seller_id,))
+    return make_token(seller_id, version=version or 0)
+
+
+async def new_export_url(conn, seller_id) -> str:
+    return f"{get_settings().public_base_url.rstrip('/')}/r/{await new_token(conn, seller_id)}"
 
 
 async def sales_rows(conn, seller: dict) -> list[dict]:
@@ -124,16 +154,91 @@ td,th{{border-bottom:1px solid #ddd;padding:6px;text-align:left;font-size:14px}}
 </body></html>"""
 
 
+TAG_VERSION = "hmac-v1"
+
+
+def _tag_key() -> bytes:
+    return hashlib.sha256(("deleted:" + get_settings().app_secret).encode()).digest()
+
+
+def _tag_of_digest(sha256_hex: str) -> str:
+    return hmac.new(_tag_key(), sha256_hex.encode(), hashlib.sha256).hexdigest()
+
+
+def deletion_tag(phone: str) -> str:
+    """What stays of a phone number after DELETE EVERYTHING: an HMAC with a key made from APP_SECRET.
+    Haitian mobile numbers are few enough to try them all against a plain hash; without the key that doesn't work.
+    (It is the HMAC of the number's SHA-256, so the plain hashes written before could be converted in place.)
+    If APP_SECRET changes, earlier tags can no longer be matched to a number."""
+    return _tag_of_digest(hashlib.sha256(phone.encode()).hexdigest())
+
+
 async def delete_everything(conn, seller: dict) -> None:
-    phone_hash = hashlib.sha256(seller["phone_e164"].encode()).hexdigest()
+    tag = deletion_tag(seller["phone_e164"])
     counts = {}
     for table in ("sale_events", "debt_entries", "customers", "messages", "price_points", "summaries"):
         counts[table] = await conn.execute(f"select count(*) from {table} where seller_id = %s", (seller["id"],))
         counts[table] = (await counts[table].fetchone())["count"]
     await conn.execute("delete from sellers where id = %s", (seller["id"],))   # every table cascades
-    await conn.execute("insert into audit_log (actor, action, target, detail) values (%s,%s,%s,%s)",
-                       (f"seller:{phone_hash[:16]}", "delete_everything", phone_hash,
-                        json.dumps({"rows": counts, "at": clock.now().isoformat()})))
+    await conn.execute("insert into audit_log (actor, action, target, detail, created_at) values (%s,%s,%s,%s,%s)",
+                       (f"seller:{tag[:16]}", "delete_everything", tag,
+                        json.dumps({"rows": counts, "at": clock.now().isoformat(), "tag": TAG_VERSION}), clock.now()))
+
+
+def rekey_deletions(database_url: str | None = None) -> int:
+    """One-off, run with the migrations: delete records written before deletion_tag hold a plain SHA-256 of the
+    phone number. Each is replaced by its keyed tag. Returns how many were converted."""
+    url = _conninfo(database_url or get_settings().database_url)
+    n = 0
+    with psycopg.connect(url, autocommit=False) as conn:
+        rows = conn.execute("""select id, target from audit_log where action = 'delete_everything'
+                               and detail->>'tag' is null and target ~ '^[0-9a-f]{64}$' for update""").fetchall()
+        for row_id, target in rows:
+            tag = _tag_of_digest(target)
+            conn.execute("""update audit_log set target = %s, actor = %s,
+                            detail = coalesce(detail, '{}'::jsonb) || %s::jsonb where id = %s""",
+                         (tag, f"seller:{tag[:16]}", json.dumps({"tag": TAG_VERSION}), row_id))
+            n += 1
+        conn.commit()
+    return n
+
+
+async def deletion_list(conn) -> list[tuple[str, datetime]]:
+    """(tag, when) for every DELETE EVERYTHING on record."""
+    rows = await fetchall(conn, """select target, coalesce(detail->>'at', created_at::text) as at from audit_log
+                                   where action = 'delete_everything' and detail->>'tag' = %s order by id""", (TAG_VERSION,))
+    return [(r["target"], datetime.fromisoformat(r["at"])) for r in rows]
+
+
+async def replay_deletions(conn, entries: Iterable[tuple[str, datetime]]) -> int:
+    """After a restore: a backup brings back notebooks that were deleted after it was made. Delete them again.
+
+    entries is the deletion list kept outside the database (deploy/common/backup.sh and restore.sh).
+    A notebook is deleted when its number's tag is on the list and the notebook is older than that delete, so
+    someone who deleted and later signed up again keeps the new notebook. Each replayed delete is put back in
+    the audit log, so the restored database knows about it too. Returns how many notebooks were deleted."""
+    latest: dict[str, datetime] = {}
+    for tag, at in entries:
+        if tag not in latest or at > latest[tag]:
+            latest[tag] = at
+    known = {(t, a.isoformat()) for t, a in await deletion_list(conn)}
+    n = 0
+    for seller in await fetchall(conn, "select id, phone_e164, created_at from sellers"):
+        tag = deletion_tag(seller["phone_e164"])
+        at = latest.get(tag)
+        if at is None or seller["created_at"] > at:
+            continue
+        await conn.execute("delete from sellers where id = %s", (seller["id"],))
+        n += 1
+    for tag, at in latest.items():
+        if (tag, at.isoformat()) not in known:
+            await conn.execute("insert into audit_log (actor, action, target, detail, created_at) values (%s,%s,%s,%s,%s)",
+                               (f"seller:{tag[:16]}", "delete_everything", tag,
+                                json.dumps({"at": at.isoformat(), "tag": TAG_VERSION, "replayed": True}), clock.now()))
+    if n:
+        await conn.execute("insert into audit_log (actor, action, target, detail, created_at) values ('system','deletions_replayed',null,%s,%s)",
+                           (json.dumps({"notebooks": n}), clock.now()))
+    return n
 
 
 NOT_FOUND_HTML = """<!doctype html><html lang="ht"><head><meta charset="utf-8">

@@ -161,11 +161,8 @@ def _link_gone() -> HTMLResponse:
 
 @app.get("/r/{token}", response_class=HTMLResponse)
 async def data_page(token: str):
-    sid = export.read_token(token)
-    if sid is None:
-        return _link_gone()
     async with transaction() as conn:
-        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        seller = await export.seller_for_token(conn, token)
         if not seller:
             return _link_gone()
         page = await export.page_html(conn, seller, token)
@@ -174,16 +171,13 @@ async def data_page(token: str):
 
 @app.get("/r/{token}/rapo", response_class=HTMLResponse)
 async def report_page(token: str, p: str | None = None, d: str | None = None):
-    sid = export.read_token(token)
-    if sid is None:
-        return _link_gone()
     async with transaction() as conn:
-        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        seller = await export.seller_for_token(conn, token)
         if not seller:
             return _link_gone()
         page = await report.render(conn, seller, token, p, d)
         await conn.execute("insert into report_views (seller_id, period, created_at) values (%s, %s, %s)",
-                           (sid, (p or "day")[:10], clock.now()))
+                           (seller["id"], (p or "day")[:10], clock.now()))
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
@@ -199,11 +193,8 @@ async def loan_page(token: str):
 
 @app.get("/r/{token}/csv")
 async def data_csv(token: str):
-    sid = export.read_token(token)
-    if sid is None:
-        return _link_gone()
     async with transaction() as conn:
-        seller = await fetchone(conn, "select * from sellers where id=%s", (sid,))
+        seller = await export.seller_for_token(conn, token)
         if not seller:
             return _link_gone()
         text = await export.csv_text(conn, seller)
@@ -223,16 +214,31 @@ PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta na
 <h2>Konfidansyalite</h2>
 <p>Kanè se yon kaye lavant sou WhatsApp pou ti machann. Nou kenbe mesaj ou voye ba nou, vant ak lis kredi ou, pou nou ka montre w total ou yo. Nou pa janm vann done w, e nou pa janm ekri kliyan w yo.</p>
 <p>Ou ka mande yon kopi tout done w nenpòt lè (ekri VOYE DONE M) oswa efase tout (ekri EFASE TOUT). Si w pa vle resevwa mesaj nou ankò, ekri STOP.</p>
+<p>{backups_ht}</p>
 <p>Pou analize mesaj yo, nou itilize sèvis {reader_ht} ak, pou nòt vokal, {voice}. Done yo estoke sou yon sèvè Kanè jere.</p>
 <h2>Privacy</h2>
 <p>Kanè is a WhatsApp sales notebook for small traders. We keep the messages you send, your sales and your credit list so we can show you your totals. We never sell your data and never contact your customers.</p>
 <p>You can get a copy of all your data at any time (write VOYE DONE M) or delete everything (write EFASE TOUT). To stop our messages, write STOP.</p>
+<p>{backups_en}</p>
 <p>Messages are read by {reader_en} and, for voice notes, {voice}. Data is stored on a server that Kanè manages.</p>
 </body></html>"""
 
 
+# What happens to backups after EFASE TOUT: (Kreyòl, English), with and without backups.
+BACKUPS = (("Lè w efase tout, done w yo disparèt nan Kanè menm lè a. Kopi sekirite yo, ki chifre, kenbe yo jiska {days} jou "
+            "ankò; apre sa yo disparèt ladan yo tou.",
+            "When you delete everything, your data is removed from Kanè at once. The encrypted backup copies keep it "
+            "for up to {days} more days; after that it is gone from them too."),
+           ("Lè w efase tout, done w yo disparèt nan Kanè menm lè a.",
+            "When you delete everything, your data is removed from Kanè at once."))
+
+
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy():
-    ht, en = READERS.get(get_settings().parser_mode, READERS["claude"])
+    s = get_settings()
+    ht, en = READERS.get(s.parser_mode, READERS["claude"])
+    b_ht, b_en = BACKUPS[0 if s.backup_retention_days > 0 else 1]
     return HTMLResponse(PRIVACY.replace("{reader_ht}", ht).replace("{reader_en}", en)
-                        .replace("{voice}", stt.service()))
+                        .replace("{voice}", stt.service())
+                        .replace("{backups_ht}", b_ht.format(days=s.backup_retention_days))
+                        .replace("{backups_en}", b_en.format(days=s.backup_retention_days)))

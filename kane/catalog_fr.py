@@ -229,6 +229,7 @@ FRENCH: dict[str, str] = {
                    "- Page prêt : PAGE PRÊT"),
     # Added with the December 2026 review fixes.
     "sale_pick": "J'ai trouvé {n} ventes vers cette heure :\n{options}\nLaquelle ? Répondez avec son numéro.",
+    "delete_backups": "Les copies de sauvegarde gardent les données jusqu'à {days} jours de plus ; ensuite elles disparaissent définitivement.",
     "sale_time_none": "Je n'ai pas trouvé de vente vers {time}. Je n'ai rien changé.",
 }
 

@@ -116,9 +116,8 @@ def parse_query(p: str | None, d: str | None, seller: dict) -> tuple[str, date]:
     return p, min(anchor, today)
 
 
-def report_url(seller_id, p: str, anchor: date, token: str | None = None) -> str:
-    from .export import make_token   # export imports nothing from here; kept local to avoid a cycle
-    token = token or make_token(seller_id)
+def report_url(seller_id, p: str, anchor: date, token: str) -> str:
+    """token comes from export.new_token (a new link) or is the one the page was opened with."""
     return f"{get_settings().public_base_url.rstrip('/')}/r/{token}/rapo?p={p}&d={anchor.isoformat()}"
 
 

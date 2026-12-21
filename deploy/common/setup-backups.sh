@@ -38,6 +38,11 @@ RESTIC_REPOSITORY=sftp:storagebox:kane-backups
 RESTIC_PASSWORD_FILE=/opt/kane/restic-password
 # Optional: a healthchecks.io ping URL, so you get an email if a nightly backup fails.
 HEALTHCHECK_URL=
+# How long backups are kept. Sellers who delete their data stay in these copies until they age out, and the
+# privacy page says how long: when you change these, set BACKUP_RETENTION_DAYS in /opt/kane/.env to match.
+KEEP_DAILY=14
+KEEP_WEEKLY=8
+KEEP_MONTHLY=6
 ENV
 
 export RESTIC_REPOSITORY=sftp:storagebox:kane-backups RESTIC_PASSWORD_FILE=/opt/kane/restic-password
