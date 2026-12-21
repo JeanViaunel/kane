@@ -87,7 +87,7 @@ WhatsApp is the main channel. Three more run the same conversation code (`kane/c
 |---|---|---|
 | Test page, `/test` | `TEST_PAGE_ENABLED=true` | Home network only, no login. One shared test seller. |
 | Telegram | `TELEGRAM_BOT_TOKEN`, `ALLOWED_TELEGRAM_IDS` | Polls, so it needs no public address. Run one copy per bot. Send `/id` to see your id. |
-| SMS (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Polls, so it needs no public address. Shares the notebook with WhatsApp when the phone number is the same. |
+| SMS (Twilio) | `SMS_ENABLED=true`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Polls, so it needs no public address. Shares the notebook with WhatsApp when the phone number is the same. Off unless `SMS_ENABLED=true`: sender numbers can be forged, so a number counts only after its owner sends back a one-time code, and deleting by SMS needs a new code each time. |
 
 Replies go to the channel the message came from; the daily summary goes to the one the seller used last.
 

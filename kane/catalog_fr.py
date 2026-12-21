@@ -234,6 +234,12 @@ FRENCH: dict[str, str] = {
     "supplier_same": "Est-ce que {new} est le même fournisseur que {old} ? Répondez OUI ou NON.",
     "supplier_merged": "D'accord, {old} ✓ Vous devez {balance} à {old} maintenant.",
     "delete_backups": "Les copies de sauvegarde gardent les données jusqu'à {days} jours de plus ; ensuite elles disparaissent définitivement.",
+    "sms_code": "Kanè : votre code est {code}. Répondez avec ce code pour confirmer votre numéro.",
+    "sms_code_kept": "Kanè : votre code est {code}. Répondez avec ce code pour confirmer votre numéro. J'ai gardé votre message.",
+    "sms_confirmed": "Numéro confirmé ✓ Envoyez votre message encore une fois.",
+    "sms_confirmed_kept": "Numéro confirmé ✓ J'enregistre ce que vous avez envoyé.",
+    "delete_confirm_sms": "Pour effacer toutes vos données pour de bon, répondez avec ce code : {code}. Toute autre réponse annule.",
+    "delete_sms_later": "Je ne peux pas envoyer un autre code maintenant. Réessayez plus tard.",
     "sale_time_none": "Je n'ai pas trouvé de vente vers {time}. Je n'ai rien changé.",
 }
 

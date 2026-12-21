@@ -54,7 +54,7 @@ async def db():
         await c.execute("delete from messages where seller_id is null")
         await c.execute("delete from parse_runs where seller_id is null")
         for table in ("app_settings", "invite_codes", "ops_state", "ops_counters", "daily_metrics",
-                      "report_views", "admin_logins"):
+                      "report_views", "admin_logins", "sms_numbers", "sms_codes"):
             await c.execute(f"delete from {table}")
     clock.set_now(START)
     catalog.LANG = 1           # English replies so assertions are readable; Kreyòl is tested separately

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 import httpx
 import pytest
 
-from kane import catalog, channels, clock, sms, summary, telegram
+from kane import catalog, channels, clock, sms, smscode, summary, telegram
 from kane.config import reset_settings
 from kane.db import fetchval, transaction
 from kane.main import app
@@ -57,7 +58,14 @@ class ChannelChat(Chat):
 
 # --- routing -------------------------------------------------------------------------------
 
+async def confirm_sms(phone=PHONE):
+    """The number's owner has sent a one-time code back (see tests/test_sms_codes.py for that step itself)."""
+    async with transaction() as c:
+        await smscode.mark_verified(c, phone)
+
+
 async def test_replies_go_to_the_channel_of_the_message(chat, sent):
+    await confirm_sms()
     await chat.send("2 diri 60")
     await ChannelChat("sms", PHONE).send("1 lwil 40")
     assert [(c, a) for c, a, _ in sent] == [("whatsapp", PHONE), ("sms", PHONE)]
@@ -66,6 +74,7 @@ async def test_replies_go_to_the_channel_of_the_message(chat, sent):
 
 
 async def test_summary_follows_the_last_channel_without_whatsapp_window(chat, sent):
+    await confirm_sms()
     s = ChannelChat("sms", PHONE)
     await s.send("2 diri 60")
     sent.clear()
@@ -169,9 +178,10 @@ class FakeTwilio:
 
 
 async def test_sms_polling_answers_each_message_once(db, env, sent):
-    env(TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="t", TWILIO_FROM_NUMBER="+15550001111")
+    env(TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="t", TWILIO_FROM_NUMBER="+15550001111", SMS_ENABLED="true")
     async with transaction() as c:
         await c.execute("delete from sms_seen")
+    await confirm_sms()
     tw = FakeTwilio()
     tw.add("SM0", "from before Kanè was turned on")
     assert await sms.poll_once(tw) == 0 and sent == []
@@ -181,16 +191,19 @@ async def test_sms_polling_answers_each_message_once(db, env, sent):
     assert await sms.poll_once(tw) == 5                       # in the order they were written
     assert await qval("select status from sellers") == "active"
     assert await sms.poll_once(tw) == 0
-    for i, t in enumerate(["EFASE TOUT", "EFASE", "WI EFASE"]):
+    for i, t in enumerate(["EFASE TOUT", "EFASE"]):
         tw.add(f"SMd{i}", t)
-    assert await sms.poll_once(tw) == 3
+    assert await sms.poll_once(tw) == 2
+    tw.add("SMd2", re.search(r"\d{6}", sent[-1][2]).group(0))           # the code Kanè texted for the last step
+    assert await sms.poll_once(tw) == 1
     n = len(sent)
     assert await sms.poll_once(tw) == 0 and len(sent) == n    # deleting doesn't bring old messages back
     assert await qval("select count(*) from sellers") == 0
 
 
 async def test_strangers_get_one_sms_not_one_per_poll(db, env, sent):
-    env(TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="t", TWILIO_FROM_NUMBER="+15550001111", ALLOWED_NUMBERS="+50937000009")
+    env(TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="t", TWILIO_FROM_NUMBER="+15550001111", ALLOWED_NUMBERS="+50937000009",
+        SMS_ENABLED="true")
     tw = FakeTwilio()
     await sms.poll_once(tw)
     tw.add("SMstranger", "hi")

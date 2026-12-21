@@ -196,3 +196,9 @@ def test_cancel_the_last_sale_is_a_cancel_not_a_question(said):
 def test_asking_for_the_last_sales_is_still_a_question():
     r = RulesParser({}).parse("denye vant yo", None)
     assert r.type == "question" and r.question.intent == "recent_sales"
+
+
+@pytest.mark.parametrize("said", ["wi efase", "WI EFASE", "yes delete", "oui effacer"])
+def test_the_last_words_of_delete_everything_never_cancel_a_sale(said):
+    """Outside the delete flow these were read as "cancel the sale called wi"."""
+    assert RulesParser({}).parse(said, None).type not in ("void", "correction")

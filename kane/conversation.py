@@ -31,7 +31,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import access, channels, clock, ledger, questions, rates, report, smalltalk, stt, tools_flow, whatsapp
+from . import access, channels, clock, ledger, questions, rates, report, smalltalk, smscode, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .export import delete_everything, new_export_url, new_token
@@ -128,14 +128,18 @@ async def receive(inb: whatsapp.Inbound) -> Received:
         await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key("phone:" + inb.phone_e164),))
         seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
         C.use(seller["language"] if seller else None)
+        if seller is not None and seller["access"] == "blocked":
+            return rec       # nothing stored, nothing sent
+        if inb.channel == "sms" and not await smscode.verified(conn, inb.phone_e164):
+            await _sms_unconfirmed(conn, inb, seller, rec.box)
+            return rec       # nothing is processed for a number nobody has confirmed
         if seller is None:
             seller = await _admit(conn, inb, rec.box)
-        elif seller["access"] == "blocked":
-            return rec       # nothing stored, nothing sent
         if seller is None:
             return rec       # turned away: one polite line, no row
         await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
-                              values (%s, %s, %s, %s) on conflict do nothing""",
+                              values (%s, %s, %s, %s) on conflict (channel, address) do update
+                              set verified_at = coalesce(seller_channels.verified_at, excluded.verified_at)""",
                            (seller["id"], inb.channel, inb.phone_e164, clock.now()))
         row = await fetchone(conn, """
             insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, status, created_at)
@@ -148,6 +152,34 @@ async def receive(inb: whatsapp.Inbound) -> Received:
                               where seller_id = %s and channel = %s""", (clock.now(), seller["id"], inb.channel))
         rec.seller_id, rec.msg_id, rec.seq = seller["id"], row["id"], row["seq"]
     return rec
+
+
+async def _sms_unconfirmed(conn, inb: whatsapp.Inbound, seller: dict | None, box: Outbox) -> None:
+    """An SMS from a number that has not sent a code back yet (see smscode). The right code confirms the number.
+    Anything else gets a code texted to the number; a seller's message is kept and processed after the code."""
+    address = inb.phone_e164
+    if smscode.looks_like_code(inb.text) and await smscode.check(conn, address, "link", inb.text):
+        await smscode.mark_verified(conn, address)
+        kept = 0
+        if seller:
+            kept = (await conn.execute("""update messages set status = 'parse_pending' where seller_id = %s
+                                          and channel = 'sms' and status = 'held'""", (seller["id"],))).rowcount
+        box.send_unlogged(address, C.t("sms_confirmed_kept" if kept else "sms_confirmed"))
+        return
+    if seller is None:
+        ok, why, _ = await access.admit(conn, inb.channel, address, inb.text)
+        if not ok:                         # not someone Kanè would take anyway: the usual one line, no code
+            await access.bump(conn, "signup_full" if why == "signup_full" else "turned_away")
+            box.send_unlogged(address, C.t(why))
+            return
+    if seller:
+        await conn.execute("""
+            insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, status, created_at)
+            values (%s, 'inbound', 'sms', %s, %s, %s, %s, 'held', %s) on conflict (channel, provider_message_id) do nothing""",
+                           (seller["id"], inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
+    code = await smscode.issue(conn, address, "link")
+    if code:
+        box.send_unlogged(address, C.t("sms_code_kept" if seller else "sms_code", code=code))
 
 
 async def process(rec: Received) -> list[str]:
@@ -1486,14 +1518,30 @@ async def _settings(turn: Turn, r: ParseResult) -> None:
         await turn.say(C.t("help"))
 
 
+_DELETE_WORDS = ("efase", "delete", "effacer", "wi efase", "ui efase", "yes delete", "oui efase", "oui effacer")
+
+
 async def _delete_step(turn: Turn) -> bool:
     """Two exact confirmations: EFASE, then WI EFASE. Anything else cancels (§4.7)."""
     stage = int((turn.pending["payload"] or {}).get("stage", 1))
     t = _short(turn.text)
+    by_sms = turn.box.channel == "sms"
     if stage == 1 and t in ("efase", "delete", "effacer"):
-        await ask(turn, "delete_confirm", {"stage": 2}, C.t("delete_confirm_2"))
+        if not by_sms:
+            await ask(turn, "delete_confirm", {"stage": 2}, C.t("delete_confirm_2"))
+            return True
+        # An SMS can be forged, a code texted to the phone cannot be read by the forger: the last step is that code.
+        code = await smscode.issue(turn.conn, turn.seller["phone_e164"], "delete")
+        if code:
+            await set_pending(turn, "delete_confirm", {"stage": 2})
+            turn.box.send_unlogged(turn.seller["phone_e164"], C.t("delete_confirm_sms", code=code))   # never logged
+            return True
+        await clear_pending(turn)
+        await turn.say(C.t("delete_sms_later"))
         return True
-    if stage == 2 and t in ("wi efase", "ui efase", "yes delete", "oui efase", "oui effacer"):
+    confirmed = (await smscode.check(turn.conn, turn.seller["phone_e164"], "delete", turn.text) if by_sms
+                 else t in ("wi efase", "ui efase", "yes delete", "oui efase", "oui effacer"))
+    if stage == 2 and confirmed:
         phone = turn.seller["phone_e164"]
         await delete_everything(turn.conn, turn.seller)
         turn.box.ids.clear()
@@ -1502,4 +1550,7 @@ async def _delete_step(turn: Turn) -> bool:
         return True
     await clear_pending(turn)
     await turn.say(C.t("delete_cancelled"))
-    return _no(turn.text) or t in ("non", "no", "anile")
+    # A no, or a confirmation that did not count (the wrong step, or words where a code was needed), ends here.
+    # Anything else is an ordinary message and is read as one.
+    return (_no(turn.text) or t in ("non", "no", "anile") or t in _DELETE_WORDS
+            or by_sms and smscode.looks_like_code(turn.text) is not None)

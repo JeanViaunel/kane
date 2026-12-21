@@ -180,6 +180,8 @@ async def delete_everything(conn, seller: dict) -> None:
         counts[table] = await conn.execute(f"select count(*) from {table} where seller_id = %s", (seller["id"],))
         counts[table] = (await counts[table].fetchone())["count"]
     await conn.execute("delete from sellers where id = %s", (seller["id"],))   # every table cascades
+    for table in ("sms_numbers", "sms_codes"):                                  # keyed by number, not by seller
+        await conn.execute(f"delete from {table} where address = %s", (seller["phone_e164"],))
     await conn.execute("insert into audit_log (actor, action, target, detail, created_at) values (%s,%s,%s,%s,%s)",
                        (f"seller:{tag[:16]}", "delete_everything", tag,
                         json.dumps({"rows": counts, "at": clock.now().isoformat(), "tag": TAG_VERSION}), clock.now()))

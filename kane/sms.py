@@ -1,6 +1,9 @@
 """SMS through Twilio, by polling: Kanè lists new incoming messages, so no public address is needed.
 
-On when TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER are all set.
+On when SMS_ENABLED=true and TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER are all set. The switch
+is separate because an SMS sender number can be forged: a number counts only after its owner sends back a one-time
+code, and deleting by SMS needs a fresh code each time (kane/smscode.py). A forged SMS from a confirmed number can
+still add a sale, so leave SMS off where that matters.
 Messages that arrived before the first start are skipped, not answered.
 """
 from __future__ import annotations
@@ -32,7 +35,7 @@ GSM7_DOUBLE = set("^{}\\[~]|€")
 
 def enabled() -> bool:
     s = get_settings()
-    return bool(s.twilio_account_sid and s.twilio_auth_token and s.twilio_from_number)
+    return bool(s.sms_enabled and s.twilio_account_sid and s.twilio_auth_token and s.twilio_from_number)
 
 
 def sms_text(body: str) -> str:

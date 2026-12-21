@@ -10,7 +10,7 @@ import uuid
 import httpx
 import pytest
 
-from kane import catalog, channels, clock, conversation, db, parser, sms, telegram, whatsapp
+from kane import catalog, channels, clock, conversation, db, parser, sms, smscode, telegram, whatsapp
 from kane.config import reset_settings
 from kane.db import fetchall, fetchone, fetchval, transaction
 from kane.main import app
@@ -382,6 +382,8 @@ async def test_an_sms_that_could_not_be_stored_comes_back_at_the_next_poll(chat,
     async with transaction() as c:
         await c.execute("delete from sms_seen")
     sms._failed.clear()
+    async with transaction() as c:
+        await smscode.mark_verified(c, "+50937000001")              # the owner has sent a one-time code back
     tw = FakeTwilio()
     assert await sms.poll_once(tw) == 0                             # first run: nothing old is answered
     real = conversation.receive

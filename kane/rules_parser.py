@@ -269,6 +269,8 @@ class RulesParser:
     def _void(self, n: str, d: str, raw: str = "") -> ParseResult | None:
         if not _CANCEL.search(n):
             return None
+        if re.fullmatch(r"(wi|ui|oui|yes|non|no) (efase|effacer|delete)", n.strip(" .!")):
+            return None     # the last words of DELETE EVERYTHING, sent late or by mistake: never "cancel a sale"
         if re.search(r"\b(tout|everything|all)\b", n):
             return None
         hint = time_hint(raw)
