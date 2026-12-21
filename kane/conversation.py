@@ -239,7 +239,7 @@ async def _prefetch(rec: Received) -> Prefetched | None:
             mode = "openai" if stt.openai() else "english" if stt.english_only() else "assemblyai"
             parser = await _parser(turn)
             budget_spent = isinstance(parser, RulesOnlyParser) and s.parser_mode != "rules"
-            if mode != "assemblyai" and (budget_spent or mode == "openai" and kind in ("delete_confirm", "voice_confirm")):
+            if mode != "assemblyai" and (budget_spent or mode == "openai" and kind == "delete_confirm"):
                 return None
             names = [n["name_raw"] for n in await _known_names(turn)] if mode == "openai" else []
             ctx = await _context(turn)
@@ -544,8 +544,31 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
     transcript, conf = result
     await turn.conn.execute("update messages set transcript=%s, stt_confidence=%s where id=%s",
                             (transcript, conf, turn.msg_id))
-    await ask(turn, "voice_confirm", {"msg_id": str(turn.msg_id), "transcript": transcript},
-              C.t("voice_readback", transcript=transcript))
+    await _read_back(turn, transcript)
+
+
+async def _read_back(turn: Turn, text: str, parsed: ParseResult | None = None) -> None:
+    """Show what was heard and wait for a typed yes. Nothing a voice note says is saved before that: speech
+    recognition for Kreyòl is the least proven part, and a noisy clip can come out as "wi" or as another amount.
+
+    - A spoken yes or no to a read-back is not taken: the seller types it.
+    - A spoken answer to an open question (an amount, a name, a yes) is read back like anything else. The question
+      is kept inside the read-back and put back when the seller answers, so a typed yes then counts as if she had
+      typed what was heard, and a no asks the question again.
+    - `parsed` is what the words were read as (a sale, a payment): on yes, that reading is saved, unless the words
+      answer the open question."""
+    p = turn.pending
+    if p and p["kind"] == "voice_confirm" and (_yes(text) or _no(text)):
+        await turn.say(C.t("voice_type_yes"))
+        return
+    payload = {"msg_id": str(turn.msg_id), "transcript": text}
+    if parsed is not None:
+        payload["parsed"] = parsed.model_dump(mode="json")
+    if p:
+        resume = p["payload"].get("resume") if p["kind"] == "voice_confirm" else {"kind": p["kind"], "payload": p["payload"]}
+        if resume:
+            payload["resume"] = resume
+    await ask(turn, "voice_confirm", payload, C.t("voice_readback", transcript=text))
 
 
 async def _known_names(turn: Turn) -> list[dict]:
@@ -564,8 +587,8 @@ async def _transcribed(turn: Turn, audio: bytes | None, service) -> tuple[str | 
 
 
 async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
-    """Kreyòl, French or English. Anything that would record or change something is read back first. Questions,
-    small talk and answers to Kanè's own question are answered right away, after showing what was heard."""
+    """Kreyòl, French or English. Anything that would record or change something is read back first, an answer to
+    Kanè's own question included. Questions and small talk are answered right away, after showing what was heard."""
     if turn.pending and turn.pending["kind"] == "delete_confirm":
         await turn.say(C.t("voice_type_this"))      # deleting everything is never done by ear
         return
@@ -582,18 +605,13 @@ async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
     heard = await _parse(turn, text)
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
-    if r is not None and (r.type in ("question", "help", "other") or r.type == "prompt_answer" and turn.pending):
+    if r is not None and r.type in ("question", "help", "other"):
         await turn.say(C.t("voice_heard", transcript=text))
         turn.text = text
-        if r.type == "prompt_answer":
-            await _process_text(turn)               # the open question reads its own answers (prices, days, names)
-        else:
-            await _dispatch(turn, r)
+        await _dispatch(turn, r)
         return
-    payload = {"msg_id": str(turn.msg_id), "transcript": text}
-    if r is not None and r.type != "prompt_answer":
-        payload["parsed"] = r.model_dump(mode="json")   # on "yes", save this reading: a second one could differ
-    await ask(turn, "voice_confirm", payload, C.t("voice_readback", transcript=text))
+    # On "yes", a new entry is saved from this reading (a second one could differ); an answer goes back to its question.
+    await _read_back(turn, text, r if r is not None and r.type != "prompt_answer" else None)
 
 
 async def _voice_english(turn: Turn, audio: bytes | None) -> None:
@@ -613,7 +631,7 @@ async def _voice_english(turn: Turn, audio: bytes | None) -> None:
     if r is None or r.type == "other" or r.confidence < LOW:
         await turn.say(C.t("voice_english"))
         return
-    await ask(turn, "voice_confirm", {"msg_id": str(turn.msg_id), "transcript": text}, C.t("voice_readback", transcript=text))
+    await _read_back(turn, text)
 
 
 # ---------------------------------------------------------------------------
@@ -1161,13 +1179,21 @@ async def _answer_pending(turn: Turn, r: ParseResult) -> None:
             await turn.say(C.t("dola_htd"))
         return
     if kind == "voice_confirm":
-        await clear_pending(turn)
+        resume = payload.get("resume")
+        if resume:
+            await set_pending(turn, resume["kind"], resume["payload"])      # the question the voice note answered
+        else:
+            await clear_pending(turn)
         if a == "yes":
             turn.text = payload.get("transcript", "")
-            if payload.get("parsed"):
+            answers = resume and (resume["kind"] in tools_flow.PENDING_KINDS or _answers_without_model(turn, turn.text))
+            if payload.get("parsed") and not answers:
                 await _dispatch(turn, ParseResult.model_validate(payload["parsed"]))
             else:
                 await _process_text(turn)
+        elif resume:
+            q = resume["payload"].get("q")
+            await turn.say(C.t("voice_retype_answer") + (f"\n{q}" if q else ""))
         else:
             await turn.say(C.t("voice_retype"))
         return

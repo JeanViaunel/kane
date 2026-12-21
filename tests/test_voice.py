@@ -54,6 +54,15 @@ async def test_nothing_is_saved_until_confirmed(chat, hear):
 
 
 @pytest.mark.db
+async def test_a_spoken_yes_never_confirms_a_read_back(chat, hear):
+    hear("2 rice 60 gourdes")
+    await chat.send("", kind="audio", media_id="f")
+    hear("yes")
+    assert await chat.send("", kind="audio", media_id="f") == [catalog.t("voice_type_yes")] and await sales() == 0
+    assert "Got it ✓" in await chat.say("yes") and await sales() == 1
+
+
+@pytest.mark.db
 @pytest.mark.parametrize("text", ["Esko kumpulan sambil dilakukannya.", None])
 async def test_kreyol_or_noise_asks_for_english(chat, hear, text):
     hear(text)
@@ -134,10 +143,65 @@ async def test_a_spoken_question_is_answered_at_once(chat, listen):
 
 
 @pytest.mark.db
-async def test_a_spoken_yes_confirms_and_a_known_name_is_kept(chat, listen):
+async def test_a_spoken_yes_does_not_confirm_and_a_known_name_is_kept(chat, listen):
+    """Review finding 27: a noisy clip heard as "wi" must not approve what the seller has not seen."""
     await chat.say("m dwe Tipye 500")
     assert "Tipye" in await listen(chat, "m dwe Ti Pyè 300 goud")
-    assert "800 gourdes" in await listen(chat, "wi")
+    assert await listen(chat, "wi") == catalog.t("voice_type_yes")
+    assert await owed_to_tipye() == 500
+    assert "800 gourdes" in await chat.say("wi")                       # typed: now it counts
+
+
+async def owed_to_tipye():
+    async with transaction() as c:
+        return float(await fetchval(c, "select coalesce(sum(amount), 0) from supplier_entries"))
+
+
+async def credit_total():
+    async with transaction() as c:
+        return float(await fetchval(c, "select coalesce(sum(amount), 0) from debt_entries"))
+
+
+@pytest.mark.db
+async def test_a_spoken_amount_is_read_back_before_it_answers_the_question(chat, listen):
+    """The question is "how much?" and the note says an amount: read it back, save on a typed yes."""
+    q = await chat.say("Jan pran 2 diri a kredi")
+    assert "?" in q and await credit_total() == 0
+    r = await listen(chat, "100 goud")
+    assert r == catalog.t("voice_readback", transcript="100 goud") and await credit_total() == 0
+    assert await listen(chat, "wi") == catalog.t("voice_type_yes") and await credit_total() == 0
+    await chat.say("wi")
+    assert await credit_total() == 100
+
+
+@pytest.mark.db
+async def test_a_no_to_a_misheard_answer_asks_the_question_again(chat, listen):
+    q = await chat.say("Jan pran 2 diri a kredi")
+    await listen(chat, "900 goud")                                     # she said 100
+    r = await chat.say("non")
+    assert catalog.t("voice_retype_answer") in r and q.splitlines()[-1] in r and await credit_total() == 0
+    await chat.say("100")                                              # the question is open again
+    assert await credit_total() == 100
+
+
+@pytest.mark.db
+async def test_a_second_note_replaces_the_first_read_back_and_keeps_the_question(chat, listen):
+    await chat.say("Jan pran 2 diri a kredi")
+    await listen(chat, "900 goud")
+    assert await listen(chat, "100 goud") == catalog.t("voice_readback", transcript="100 goud")
+    await chat.say("wi")
+    assert await credit_total() == 100
+
+
+@pytest.mark.db
+async def test_a_spoken_yes_to_a_yes_or_no_question_is_read_back(chat, listen):
+    """"Is Jak the same person as Jan?" answered by voice: the payment waits for a typed yes."""
+    await chat.say("Jan pran 2 diri 100 a kredi")
+    await chat.say("Jak peye 50")
+    assert await listen(chat, "wi") == catalog.t("voice_readback", transcript="wi")
+    assert await credit_total() == 100
+    await chat.say("wi")
+    assert await credit_total() == 50
 
 
 @pytest.mark.db
