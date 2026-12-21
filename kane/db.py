@@ -14,6 +14,10 @@ from .config import get_settings
 
 MIGRATIONS_DIR = pathlib.Path(__file__).resolve().parent.parent / "migrations"
 
+# Connections are held only for short transactions (model and speech calls run with none), so this is enough
+# for telegram.MAX_PARALLEL sellers at once plus the scheduler, which keeps one for its lock.
+POOL_MAX = 10
+
 _pool: AsyncConnectionPool | None = None
 
 
@@ -28,7 +32,7 @@ async def open_pool() -> AsyncConnectionPool:
         _pool = AsyncConnectionPool(
             _conninfo(get_settings().database_url),
             min_size=1,
-            max_size=5,
+            max_size=POOL_MAX,
             kwargs={"row_factory": dict_row, "autocommit": False},
             open=False,
         )

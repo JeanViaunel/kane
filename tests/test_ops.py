@@ -343,12 +343,16 @@ async def test_the_ops_chat_can_still_use_the_seller_menu(db, monkeypatch):
     async def fake_send(chat_id, body, buttons=None):
         return "sent", None
 
-    async def fake_handle(inb):
+    async def fake_receive(inb):
         to_kane.append(inb.text)
+        return inb
+
+    async def fake_process(rec):
         return []
     monkeypatch.setattr(ops, "command", fake_command)
     monkeypatch.setattr(telegram, "send_text", fake_send)
-    monkeypatch.setattr(conversation, "handle_inbound", fake_handle)
+    monkeypatch.setattr(conversation, "receive", fake_receive)
+    monkeypatch.setattr(conversation, "process", fake_process)
     for text in ("/admin", "/stats", "/rules on", "/total", "/rapo", "/to", "2 diri 60"):
         await telegram._handle({"message": {"message_id": 1, "chat": {"id": 77, "type": "private"}, "from": {}, "text": text}})
     assert to_ops == ["/admin", "/stats", "/rules on"]

@@ -18,6 +18,8 @@ from .whatsapp import Inbound
 log = logging.getLogger("kane.telegram")
 API = "https://api.telegram.org"
 POLL_SECONDS = 50
+MAX_PARALLEL = 4            # sellers handled at the same time (each seller's own messages stay in order)
+STORE_TRIES = 3             # times an update is asked for again when it can't be stored, before it is skipped
 BUTTONS = {label: typed for typed, labels in TELEGRAM_MENU.values() for label in labels}
 
 
@@ -93,20 +95,29 @@ async def download_media(file_id: str) -> bytes | None:
         return None
 
 
-async def _handle(update: dict) -> None:
-    from . import channels, conversation   # here, not at the top: both import this module
+async def _accept(update: dict):
+    """Take one update in. Commands for the bot itself are answered here. A seller's message is stored and
+    committed, and the work still to do on it is returned (None when there is none). Raises only when the
+    message could not be stored: the caller then leaves the update with Telegram."""
+    from . import channels, conversation, ops   # here, not at the top: they import this module
     inb = parse_update(update)
     if inb is None:
-        return
+        return None
     chat_id = inb.phone_e164.removeprefix(channels.TELEGRAM_PREFIX)
     if (inb.text or "").strip() == "/id":
         await send_text(chat_id, chat_id)  # so a new seller can tell staff which id to allow
-        return
-    from . import ops
+        return None
     if ops.is_ops_chat(chat_id) and ops.is_ops_command(inb.text or ""):
         await send_text(chat_id, await ops.command(inb.text or ""))
-        return
-    await conversation.handle_inbound(inb)
+        return None
+    return conversation.process(await conversation.receive(inb))
+
+
+async def _handle(update: dict) -> None:
+    """One update from start to finish (tests, and anything that wants it done before going on)."""
+    job = await _accept(update)
+    if job is not None:
+        await job
 
 
 async def _set_menu(client: httpx.AsyncClient) -> None:
@@ -123,28 +134,64 @@ async def _set_menu(client: httpx.AsyncClient) -> None:
         log.warning("Telegram menu not set: %s", type(e).__name__)
 
 
+async def _run(job, slots: asyncio.Semaphore, update_id) -> None:
+    async with slots:
+        try:
+            await job
+        except Exception:
+            log.exception("failed to handle Telegram update %s", update_id)
+
+
+async def take_updates(updates: list[dict], offset: int | None, slots: asyncio.Semaphore, tasks: set,
+                       failed: dict[int, int]) -> int | None:
+    """Store each update in order, then let its work run beside the others (conversation keeps one seller's
+    messages in order). Returns the new offset. The offset passes an update only once it is stored, answered
+    or unreadable, so a crash or a database outage can't lose a message: Telegram gives it again."""
+    for u in updates:
+        uid = u["update_id"]
+        try:
+            job = await _accept(u)
+        except Exception:
+            failed[uid] = failed.get(uid, 0) + 1
+            if failed[uid] < STORE_TRIES:
+                log.exception("could not take Telegram update %s: asking for it again", uid)
+                break
+            log.exception("giving up on Telegram update %s after %s tries", uid, STORE_TRIES)
+            job = None
+        failed.pop(uid, None)
+        offset = uid + 1
+        if job is not None:
+            task = asyncio.create_task(_run(job, slots, uid))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+    return offset
+
+
 async def poll_loop() -> None:
     offset = None
+    slots, tasks, failed = asyncio.Semaphore(MAX_PARALLEL), set(), {}
     log.info("Telegram polling started")
-    async with httpx.AsyncClient(timeout=POLL_SECONDS + 15) as client:
-        await _set_menu(client)
-        while True:
-            try:
-                body = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}
-                if offset is not None:
-                    body["offset"] = offset       # also tells Telegram the earlier ones are done
-                r = await client.post(_url("getUpdates"), json=body)
-                if r.status_code >= 400:
-                    # 401: wrong token. 409: another copy is polling, or a webhook is set on this bot.
-                    log.error("Telegram polling refused: %s", r.status_code)
-                    await asyncio.sleep(30)
-                    continue
-                for u in r.json().get("result", []):
-                    try:
-                        await _handle(u)
-                    except Exception:
-                        log.exception("failed to handle Telegram update %s", u.get("update_id"))
-                    offset = u["update_id"] + 1
-            except (httpx.HTTPError, ValueError) as e:
-                log.warning("Telegram polling error: %s", type(e).__name__)
-                await asyncio.sleep(5)
+    try:
+        async with httpx.AsyncClient(timeout=POLL_SECONDS + 15) as client:
+            await _set_menu(client)
+            while True:
+                try:
+                    body = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}
+                    if offset is not None:
+                        body["offset"] = offset       # also tells Telegram the earlier ones are done
+                    r = await client.post(_url("getUpdates"), json=body)
+                    if r.status_code >= 400:
+                        # 401: wrong token. 409: another copy is polling, or a webhook is set on this bot.
+                        log.error("Telegram polling refused: %s", r.status_code)
+                        await asyncio.sleep(30)
+                        continue
+                    updates = r.json().get("result", [])
+                    offset = await take_updates(updates, offset, slots, tasks, failed)
+                    if failed:
+                        await asyncio.sleep(5)        # the database is probably away: don't spin
+                except (httpx.HTTPError, ValueError) as e:
+                    log.warning("Telegram polling error: %s", type(e).__name__)
+                    await asyncio.sleep(5)
+    finally:
+        for task in list(tasks):      # stopping: what was cut off stays 'received' and is picked up after the restart
+            task.cancel()

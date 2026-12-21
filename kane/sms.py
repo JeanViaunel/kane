@@ -20,6 +20,8 @@ log = logging.getLogger("kane.sms")
 API = "https://api.twilio.com"
 FIRST_RUN = "first-run"     # marker row in sms_seen
 MAX_PAGES = 10
+STORE_TRIES = 3             # polls that may fail to store one message before it is skipped
+_failed: dict[str, int] = {}
 
 # One character outside this set makes the whole SMS "unicode": 70 characters a part instead of 160.
 GSM7 = set("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§"
@@ -119,13 +121,22 @@ async def poll_once(client: httpx.AsyncClient) -> int:
         return 0
     n = 0
     for i in reversed(fresh):
-        if not await _mark_new(i.provider_message_id):
+        sid = i.provider_message_id
+        if await _seen(sid):
             continue
-        n += 1
         try:
             await conversation.handle_inbound(i)
         except Exception:
-            log.exception("failed to handle SMS %s", i.provider_message_id)
+            # Not stored (the database is away): leave it unseen so the next poll brings it back, a few times.
+            _failed[sid] = _failed.get(sid, 0) + 1
+            if _failed[sid] < STORE_TRIES:
+                log.exception("could not take SMS %s: trying again at the next poll", sid)
+                continue
+            log.exception("giving up on SMS %s after %s tries", sid, STORE_TRIES)
+        _failed.pop(sid, None)
+        # Seen only now: the message is in the log (or was turned away, or given up on).
+        await _mark_new(sid)
+        n += 1
     return n
 
 

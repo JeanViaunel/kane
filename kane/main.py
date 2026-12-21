@@ -20,27 +20,43 @@ log = logging.getLogger("kane")
 SCHEDULER_LOCK = advisory_key("kane:scheduler")
 
 
+async def _drop_expired_prompts() -> None:
+    async with transaction() as conn:
+        await conn.execute("delete from pending_prompts where expires_at < now()")
+
+
+def _jobs() -> tuple:
+    """The periodic jobs, in order. Looked up at each tick so tests can replace one."""
+    return (("summaries", summary.run_due), ("retried", conversation.retry_pending_parses),
+            ("resent", outbound.resend_failed_queued), ("sol_reminders", tools_flow.sol_reminders),
+            ("ops", ops.tick), ("expired_prompts", _drop_expired_prompts))
+
+
 async def scheduler_tick() -> dict:
-    """One pass of every periodic job. Only one instance runs it at a time (advisory lock)."""
+    """One pass of every periodic job. Only one instance runs it at a time (advisory lock).
+    Each job runs on its own: one that fails is logged and recorded, and the others still run."""
     pool = await open_pool()
     async with pool.connection() as conn:
         got = (await (await conn.execute("select pg_try_advisory_lock(%s) as ok", (SCHEDULER_LOCK,))).fetchone())["ok"]
+        await conn.commit()      # the lock belongs to the session: don't sit in an open transaction while the jobs run
         if not got:
             return {"skipped": True}
+        out: dict = {}
         try:
-            out = {"summaries": await summary.run_due(),
-                   "retried": await conversation.retry_pending_parses(),
-                   "resent": await outbound.resend_failed_queued(),
-                   "sol_reminders": await tools_flow.sol_reminders(),
-                   "ops": await ops.tick()}
-            async with transaction() as c2:
-                await c2.execute("delete from pending_prompts where expires_at < now()")
+            for name, job in _jobs():
+                try:
+                    out[name] = await job()
+                except Exception as e:
+                    log.exception("scheduler job %s failed", name)
+                    out[name] = "error"
+                    out["error"] = True
+                    try:
+                        async with transaction() as c2:
+                            await c2.execute("insert into job_failures (job, error, created_at) values (%s, %s, %s)",
+                                             (f"scheduler_{name}", f"{type(e).__name__}: see logs", clock.now()))
+                    except Exception:
+                        log.exception("could not record the failure of %s", name)
             return out
-        except Exception:
-            log.exception("scheduler tick failed")
-            async with transaction() as c2:
-                await c2.execute("insert into job_failures (job, error) values ('scheduler', 'tick failed: see logs')")
-            return {"error": True}
         finally:
             await conn.execute("select pg_advisory_unlock(%s)", (SCHEDULER_LOCK,))
             await conn.commit()
@@ -101,12 +117,12 @@ async def verify(request: Request):
     raise HTTPException(403)
 
 
-async def _process(msgs: list[whatsapp.Inbound]) -> None:
-    for m in msgs:
+async def _process(received: list[conversation.Received]) -> None:
+    for rec in received:
         try:
-            await conversation.handle_inbound(m)
+            await conversation.process(rec)
         except Exception:
-            log.exception("failed to handle message %s", m.provider_message_id)
+            log.exception("failed to handle message %s", rec.inb.provider_message_id)
 
 
 @app.post("/webhooks/whatsapp")
@@ -125,8 +141,17 @@ async def receive(request: Request, background: BackgroundTasks):
     msgs, statuses = whatsapp.parse_payload(payload)
     for st in statuses:
         await outbound.update_status(st.provider_message_id, st.status)
-    if msgs:
-        background.add_task(_process, msgs)   # answer Meta at once; work happens after the 200
+    # Store every message before answering. If the database can't take it, Meta gets an error and delivers
+    # the call again later; messages already stored are recognised by their id.
+    received = []
+    for m in msgs:
+        try:
+            received.append(await conversation.receive(m))
+        except Exception:
+            log.exception("could not store message %s", m.provider_message_id)
+            raise HTTPException(503, "try again")
+    if received:
+        background.add_task(_process, received)   # answer Meta at once; the work happens after the 200
     return {"ok": True}
 
 

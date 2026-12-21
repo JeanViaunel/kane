@@ -1,20 +1,31 @@
 """The conversation: one inbound message in (WhatsApp, SMS, Telegram or the test page), ledger changes and replies out (§4, §5.1, §19).
 
-Order for every message:
-  1. per-phone advisory lock (one message per seller at a time, in arrival order)
-  2. store the raw message (deduplicated on the provider id) and refresh the 24-hour window
-  3. rate limit (§16.4)
-  4. signup steps for new sellers (§4.1)
-  5. a pending yes/no or follow-up question, if one is open (one per seller; a new one replaces it)
-  6. fixed commands (STOP, START, help, export, delete) without calling the model
-  7. the parser (Claude Haiku, escalation, rules fallback), then the handler for its message type
-Replies are queued in the same transaction and sent after commit.
+Every message goes through three steps, so that what the seller said is never lost (§3.2):
+
+  receive()   its own short transaction: admit the sender, store the raw message (deduplicated on the
+              provider id, status 'received') and refresh the 24-hour window. Committed before anything else.
+  prefetch    no transaction: the slow outside calls (the model, speech-to-text) are made here, so no
+              database connection is held while they run.
+  work        one transaction under the seller's advisory lock:
+                1. rate limit (§16.4)
+                2. signup steps for new sellers (§4.1)
+                3. a pending yes/no or follow-up question, if one is open (one per seller; a new one replaces it)
+                4. fixed commands (STOP, START, help, export, delete) without calling the model
+                5. the parser's result (Claude Haiku, escalation, rules fallback), then the handler for its type
+              Replies are queued in this transaction and sent after commit.
+
+If the work fails, its transaction rolls back, the stored message is marked 'parse_pending', the seller gets the
+fixed "I got it, I'll record it shortly" sentence, and the retry job tries again (three times, then it gives up,
+says so, and records the failure). A message left 'received' by a restart is picked up by the same job.
+One sender is handled one message at a time, in arrival order; different senders are handled side by side.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import weakref
 from dataclasses import dataclass, field
 from datetime import time, timedelta
 from typing import Any
@@ -42,6 +53,35 @@ PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amo
                  **tools_flow.PENDING_KINDS}
 
 
+MAX_ATTEMPTS = 3            # retries of a message that could not be processed, before giving up
+STALE_RECEIVED = timedelta(minutes=5)     # a message still 'received' after this long was cut off by a restart
+
+
+@dataclass
+class Prefetched:
+    """What was fetched from outside before the work transaction opened. A handler uses a piece only when it is
+    about to ask for exactly the same thing; otherwise it makes the call itself, as it always did."""
+    text: str | None = None                  # the text the model read
+    pending_kind: str | None = None          # ... while this question was open
+    pending_question: str | None = None
+    outcome: ParseOutcome | None = None      # the model's reading of that text
+    used: bool = False                       # a handler took the reading (it is used once)
+    audio_done: bool = False                 # the voice note was downloaded (audio may still be None)
+    audio: bytes | None = None
+    stt: Any = None                          # what the speech service answered, in that service's own shape
+    stt_done: bool = False
+
+
+@dataclass
+class Received:
+    """One inbound message after receive(): stored and committed (msg_id set), or turned away."""
+    inb: whatsapp.Inbound
+    box: Outbox
+    seller_id: Any = None
+    msg_id: Any = None
+    seq: int | None = None
+
+
 @dataclass
 class Turn:
     conn: Any
@@ -51,6 +91,8 @@ class Turn:
     box: Outbox
     lex: dict[str, str] = field(default_factory=dict)
     pending: dict | None = None
+    seq: int | None = None                   # the message's place in the log: history is what came before it
+    pre: Prefetched | None = None
 
     async def say(self, text: str) -> None:
         await self.box.queue(self.conn, self.seller, text)
@@ -59,73 +101,264 @@ class Turn:
 # ---------------------------------------------------------------------------
 # Entry points
 
+_gates: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _gate(sender: str) -> asyncio.Lock:
+    """One message per sender at a time, in arrival order, inside this process. The advisory locks in the
+    transactions keep the ledger safe across processes; this keeps the order while no transaction is open."""
+    lock = _gates.get(sender)
+    if lock is None:
+        lock = _gates[sender] = asyncio.Lock()
+    return lock
+
+
 async def handle_inbound(inb: whatsapp.Inbound) -> list[str]:
     """Process one inbound message. Returns the reply texts (used by tests and the simulator)."""
-    box = Outbox(inb.channel)
+    return await process(await receive(inb))
+
+
+async def receive(inb: whatsapp.Inbound) -> Received:
+    """Step 1, in its own transaction: admit the sender and store the raw message. Once this returns with a
+    msg_id, the message is in the log whatever happens next. Raises only when the database can't be written:
+    the caller must then leave the message with its channel so it is delivered again."""
+    rec = Received(inb, Outbox(inb.channel))
     async with transaction() as conn:
         await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key("phone:" + inb.phone_e164),))
         seller = await fetchone(conn, "select * from sellers where phone_e164 = %s", (inb.phone_e164,))
         C.use(seller["language"] if seller else None)
         if seller is None:
-            seller = await _admit(conn, inb, box)
+            seller = await _admit(conn, inb, rec.box)
         elif seller["access"] == "blocked":
-            return []        # nothing stored, nothing sent
-        if seller is not None:
-            await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
-                                  values (%s, %s, %s, %s) on conflict do nothing""",
-                               (seller["id"], inb.channel, inb.phone_e164, clock.now()))
-            await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{seller['id']}"),))
-            msg_id = await fetchval(conn, """
-                insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, created_at)
-                values (%s, 'inbound', %s, %s, %s, %s, %s, %s)
-                on conflict (channel, provider_message_id) do nothing returning id""",
-                                    (seller["id"], inb.channel, inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
-            if msg_id is None:
-                return []  # duplicate webhook delivery
-            await conn.execute("""update seller_channels set last_inbound_at = %s
-                                  where seller_id = %s and channel = %s""", (clock.now(), seller["id"], inb.channel))
-            turn = Turn(conn, seller, msg_id, (inb.text or "").strip(), box)
-            if await _rate_limited(turn):
-                pass
-            elif seller["access"] == "paused" and not await _allowed_while_paused(turn):
-                await _paused(turn)
-            else:
-                await _route(turn, inb)
-    await box.flush()
-    return box.texts
+            return rec       # nothing stored, nothing sent
+        if seller is None:
+            return rec       # turned away: one polite line, no row
+        await conn.execute("""insert into seller_channels (seller_id, channel, address, verified_at)
+                              values (%s, %s, %s, %s) on conflict do nothing""",
+                           (seller["id"], inb.channel, inb.phone_e164, clock.now()))
+        row = await fetchone(conn, """
+            insert into messages (seller_id, direction, channel, provider_message_id, kind, body, media_uri, status, created_at)
+            values (%s, 'inbound', %s, %s, %s, %s, %s, 'received', %s)
+            on conflict (channel, provider_message_id) do nothing returning id, seq""",
+                             (seller["id"], inb.channel, inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
+        if row is None:
+            return rec       # duplicate delivery
+        await conn.execute("""update seller_channels set last_inbound_at = %s
+                              where seller_id = %s and channel = %s""", (clock.now(), seller["id"], inb.channel))
+        rec.seller_id, rec.msg_id, rec.seq = seller["id"], row["id"], row["seq"]
+    return rec
+
+
+async def process(rec: Received) -> list[str]:
+    """Steps 2 and 3 for a stored message, then send the replies. Never raises for a failure in the work itself:
+    the message is parked for the retry job and the seller is told it is safe."""
+    if rec.msg_id is not None:
+        async with _gate(rec.inb.phone_e164):
+            pre = None
+            try:
+                pre = await _prefetch(rec)
+                await _work(rec, pre)
+            except Exception as e:
+                log.exception("failed to handle message %s: parked for retry", rec.msg_id)
+                rec.box = Outbox(rec.inb.channel)       # what was queued went away with the rolled-back transaction
+                await _park(rec, e, pre)
+    await rec.box.flush()
+    return rec.box.texts
+
+
+async def _work(rec: Received, pre: Prefetched | None) -> None:
+    inb = rec.inb
+    async with transaction() as conn:
+        await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{rec.seller_id}"),))
+        seller = await fetchone(conn, "select * from sellers where id = %s", (rec.seller_id,))
+        if seller is None:
+            return           # the notebook was deleted in the meantime
+        C.use(seller["language"])
+        turn = Turn(conn, seller, rec.msg_id, (inb.text or "").strip(), rec.box, seq=rec.seq, pre=pre)
+        if await _rate_limited(turn):
+            pass
+        elif seller["access"] == "paused" and not await _allowed_while_paused(turn):
+            await _paused(turn)
+        else:
+            await _route(turn, inb)
+        if turn.pre and turn.pre.outcome and not turn.pre.used:      # fetched but not used: its cost still counts
+            await _log_runs(turn, ParseOutcome(None, turn.pre.outcome.runs))
+        await conn.execute("update messages set status = null where id = %s and status = 'received'", (rec.msg_id,))
+
+
+async def _park(rec: Received, error: Exception, pre: Prefetched | None = None) -> None:
+    """The work failed and rolled back. The raw message is already stored: hand it to the retry job, record the
+    failure, and tell the seller once that the message is safe."""
+    async with transaction() as conn:
+        await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{rec.seller_id}"),))
+        seller = await fetchone(conn, "select * from sellers where id = %s", (rec.seller_id,))
+        if seller is None:
+            return
+        C.use(seller["language"])
+        await conn.execute("update messages set status = 'parse_pending' where id = %s and status = 'received'", (rec.msg_id,))
+        await conn.execute("insert into job_failures (job, key, error, created_at) values ('inbound', %s, %s, %s)",
+                           (str(rec.msg_id), type(error).__name__, clock.now()))
+        turn = Turn(conn, seller, rec.msg_id, (rec.inb.text or "").strip(), rec.box, seq=rec.seq)
+        if pre and pre.outcome:
+            await _log_runs(turn, ParseOutcome(None, pre.outcome.runs))
+        await _say_processing_later(turn)
+
+
+async def _say_processing_later(turn: Turn) -> None:
+    """The fixed "I got it" sentence, at most once in 15 minutes."""
+    recent = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='outbound'
+                                          and body=%s and created_at > %s""",
+                            (turn.seller["id"], C.t("processing_later"), clock.now() - timedelta(minutes=15)))
+    if not recent:
+        await turn.say(C.t("processing_later"))
+
+
+async def _prefetch(rec: Received) -> Prefetched | None:
+    """Step 2: make the slow outside calls before the work transaction opens. A short read-only transaction
+    decides what the handlers are going to ask for; the calls themselves run with no connection held.
+    Returns None when there is nothing worth fetching: the handlers then do everything themselves."""
+    inb = rec.inb
+    if inb.kind in ("image", "other"):
+        return None
+    s = get_settings()
+    async with transaction() as conn:
+        seller = await fetchone(conn, "select * from sellers where id = %s", (rec.seller_id,))
+        if seller is None or seller["access"] != "ok" or seller["status"] == "pending":
+            return None
+        C.use(seller["language"])
+        turn = Turn(conn, seller, rec.msg_id, (inb.text or "").strip(), rec.box, seq=rec.seq)
+        if await _over_rate_limit(turn):
+            return None
+        turn.lex = await ledger.load_lexicon(conn, seller["id"])
+        turn.pending = p = await get_pending(conn, seller["id"])
+        kind = p["kind"] if p else None
+        if inb.kind == "audio":
+            if not stt.enabled() or not inb.media_id:
+                return None
+            mode = "openai" if stt.openai() else "english" if stt.english_only() else "assemblyai"
+            parser = await _parser(turn)
+            budget_spent = isinstance(parser, RulesOnlyParser) and s.parser_mode != "rules"
+            if mode != "assemblyai" and (budget_spent or mode == "openai" and kind in ("delete_confirm", "voice_confirm")):
+                return None
+            names = [n["name_raw"] for n in await _known_names(turn)] if mode == "openai" else []
+            ctx = await _context(turn)
+        else:
+            text = turn.text
+            if not text or len(text) > s.max_message_chars:
+                return None
+            if kind != "delete_confirm" and language_request(text):
+                return None
+            if kind == "delete_confirm" or kind in tools_flow.PENDING_KINDS:
+                return None
+            if _answers_without_model(turn, text):
+                return None
+            parser = await _parser(turn)
+            if isinstance(parser, RulesOnlyParser):
+                return None                  # free and instant: nothing to gain
+            ctx = await _context(turn)
+    if inb.kind != "audio":
+        return Prefetched(text=text, pending_kind=ctx.pending_kind, pending_question=ctx.pending_question,
+                          outcome=await parser.parse(text, ctx))
+    pre = Prefetched(audio_done=True, audio=await channels.download_media(inb.channel, inb.media_id))
+    if not pre.audio:
+        return pre
+    if mode == "assemblyai":
+        pre.stt, pre.stt_done = await stt.transcribe(pre.audio), True
+        return pre
+    pre.stt = await (stt.transcribe_openai if mode == "openai" else stt.transcribe_english)(pre.audio)
+    pre.stt_done = True
+    heard = pre.stt[0]
+    if heard is not None and len(heard) <= s.max_message_chars:
+        heard = stt.known_names(heard, names) if mode == "openai" else heard
+        pre.text, pre.pending_kind, pre.pending_question = heard, ctx.pending_kind, ctx.pending_question
+        pre.outcome = await parser.parse(heard, ctx)
+    return pre
+
+
+def _take_prefetched(turn: Turn, text: str, ctx: ParseContext) -> ParseOutcome | None:
+    """The model's reading fetched ahead, if it is of this very text under this very question. Used once."""
+    pre = turn.pre
+    if pre and pre.outcome and not pre.used and pre.text == text and pre.pending_kind == ctx.pending_kind \
+            and pre.pending_question == ctx.pending_question:
+        pre.used = True
+        return pre.outcome
+    return None
+
+
+async def _parse(turn: Turn, text: str) -> ParseOutcome:
+    """The model's reading of this text: the one fetched ahead when there is one, else a call now."""
+    ctx = await _context(turn)
+    return _take_prefetched(turn, text, ctx) or await (await _parser(turn)).parse(text, ctx)
 
 
 async def retry_pending_parses() -> int:
-    """Scheduler job: messages stored while the model was down are parsed again (§19). Max 3 tries."""
+    """Scheduler job (§19): messages that could not be processed are tried again, MAX_ATTEMPTS times at most.
+    That covers messages stored while the model was down, messages parked after an error, and messages a
+    restart cut off. One message failing never stops the others."""
+    now = clock.now()
     async with transaction() as conn:
-        rows = await fetchall(conn, """select id, seller_id from messages where direction='inbound' and status='parse_pending'
-                                       and created_at < %s order by created_at limit 20""",
-                              (clock.now() - timedelta(minutes=1),))
+        rows = await fetchall(conn, """select id, seller_id from messages where direction='inbound'
+                                       and (status = 'parse_pending' and created_at < %s
+                                            or status = 'received' and created_at < %s)
+                                       order by seq limit 20""",
+                              (now - timedelta(minutes=1), now - STALE_RECEIVED))
     n = 0
     for r in rows:
-        box = Outbox()
-        async with transaction() as conn:
-            await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{r['seller_id']}"),))
-            msg = await fetchone(conn, "select * from messages where id=%s and status='parse_pending' for update", (r["id"],))
-            if not msg:
-                continue
-            box.channel = msg["channel"]
-            seller = await fetchone(conn, "select * from sellers where id=%s", (r["seller_id"],))
-            C.use(seller["language"])
-            tries = await fetchval(conn, "select count(*) from parse_runs where message_id=%s and parser='rules'", (r["id"],))
-            turn = Turn(conn, seller, r["id"], (msg["transcript"] or msg["body"] or "").strip(), box)
-            turn.lex = await ledger.load_lexicon(conn, seller["id"])
-            await conn.execute("update messages set status=null where id=%s", (r["id"],))
-            if tries >= 3:
-                await conn.execute("update messages set status='parse_failed' where id=%s", (r["id"],))
-                await conn.execute("insert into job_failures (job, key, error) values ('parse_retry', %s, 'gave up after 3 tries')",
-                                   (str(r["id"]),))
-                await turn.say(C.t("rephrase"))
-            else:
-                await _process_text(turn, retry=True)
-            n += 1
-        await box.flush()
+        try:
+            n += await _retry_one(r["id"], r["seller_id"])
+        except Exception as e:
+            log.exception("retry of message %s failed", r["id"])
+            await _record_failure("parse_retry", str(r["id"]), type(e).__name__)
     return n
+
+
+async def _record_failure(job: str, key: str | None, error: str) -> None:
+    try:
+        async with transaction() as conn:
+            await conn.execute("insert into job_failures (job, key, error, created_at) values (%s,%s,%s,%s)",
+                               (job, key, error[:300], clock.now()))
+    except Exception:
+        log.exception("could not record the failure of %s", job)
+
+
+async def _retry_one(message_id, seller_id) -> int:
+    # Count the try first, in its own transaction: a message that fails every time still reaches the limit.
+    async with transaction() as conn:
+        counted = await fetchone(conn, """update messages set attempts = attempts + 1 where id = %s
+                                          and status in ('parse_pending', 'received')
+                                          returning attempts, (select phone_e164 from sellers where id = %s) as phone""",
+                                 (message_id, seller_id))
+    if not counted:
+        return 0
+    box = Outbox()
+    async with _gate(counted["phone"] or str(seller_id)):
+        async with transaction() as conn:
+            await conn.execute("select pg_advisory_xact_lock(%s)", (advisory_key(f"seller:{seller_id}"),))
+            msg = await fetchone(conn, """select * from messages where id = %s and status in ('parse_pending', 'received')
+                                          for update""", (message_id,))
+            seller = await fetchone(conn, "select * from sellers where id = %s", (seller_id,))
+            if not msg or not seller:
+                return 0
+            box.channel = msg["channel"]
+            C.use(seller["language"])
+            turn = Turn(conn, seller, message_id, (msg["transcript"] or msg["body"] or "").strip(), box, seq=msg["seq"])
+            turn.lex = await ledger.load_lexicon(conn, seller["id"])
+            turn.pending = await get_pending(conn, seller["id"])
+            await conn.execute("update messages set status = null where id = %s", (message_id,))
+            if counted["attempts"] > MAX_ATTEMPTS:
+                await conn.execute("update messages set status = 'parse_failed' where id = %s", (message_id,))
+                await conn.execute("""insert into job_failures (job, key, error, created_at)
+                                      values ('parse_retry', %s, %s, %s)""",
+                                   (str(message_id), f"gave up after {MAX_ATTEMPTS} tries", clock.now()))
+                await turn.say(C.t("rephrase"))
+            elif msg["kind"] == "audio" and not msg["transcript"]:
+                await turn.say(C.t("voice_unclear"))       # the note itself is gone from this run: ask for it again
+            elif msg["kind"] == "image":
+                await turn.say(C.t("photo"))
+            elif not (seller["status"] == "pending" and await _signup(turn)):
+                await _process_text(turn, retry=True)
+    await box.flush()
+    return 1
 
 
 async def _admit(conn, inb: whatsapp.Inbound, box: Outbox) -> dict | None:
@@ -166,13 +399,24 @@ async def _paused(turn: Turn) -> None:
 # ---------------------------------------------------------------------------
 # Plumbing
 
-async def _rate_limited(turn: Turn) -> bool:
-    s = get_settings()
+async def _inbound_counts(turn: Turn) -> tuple[int, int]:
     now = clock.now()
     per_min = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='inbound'
                                            and created_at > %s""", (turn.seller["id"], now - timedelta(minutes=1)))
     per_day = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='inbound'
                                            and created_at > %s""", (turn.seller["id"], now - timedelta(days=1)))
+    return per_min, per_day
+
+
+async def _over_rate_limit(turn: Turn) -> bool:
+    s = get_settings()
+    per_min, per_day = await _inbound_counts(turn)
+    return per_min > s.rate_limit_per_minute or per_day > s.rate_limit_per_day
+
+
+async def _rate_limited(turn: Turn) -> bool:
+    s = get_settings()
+    per_min, per_day = await _inbound_counts(turn)
     if per_min > s.rate_limit_per_minute or per_day > s.rate_limit_per_day:
         await turn.conn.execute("update messages set status='rate_limited' where id=%s", (turn.msg_id,))
         if per_min == s.rate_limit_per_minute + 1 or per_day == s.rate_limit_per_day + 1:
@@ -278,14 +522,21 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
     if turn.seller["status"] == "pending":
         await turn.say(C.t("voice_signup"))        # names and times are typed; the open question stays
         return
-    audio = await channels.download_media(inb.channel, inb.media_id) if inb.media_id else None
+    pre = turn.pre
+    if pre and pre.audio_done:
+        audio = pre.audio
+    else:
+        audio = await channels.download_media(inb.channel, inb.media_id) if inb.media_id else None
     if stt.openai():
         await _voice_openai(turn, audio)
         return
     if stt.english_only():
         await _voice_english(turn, audio)
         return
-    result = await stt.transcribe(audio) if audio else None
+    if pre and pre.stt_done:
+        result = pre.stt
+    else:
+        result = await stt.transcribe(audio) if audio else None
     if not result or not result[0]:
         await turn.say(C.t("voice_off"))
         return
@@ -294,6 +545,21 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
                             (transcript, conf, turn.msg_id))
     await ask(turn, "voice_confirm", {"msg_id": str(turn.msg_id), "transcript": transcript},
               C.t("voice_readback", transcript=transcript))
+
+
+async def _known_names(turn: Turn) -> list[dict]:
+    return await fetchall(turn.conn, """select name_raw from customers where seller_id=%s
+                                        union select name_raw from suppliers where seller_id=%s""",
+                          (turn.seller["id"], turn.seller["id"]))
+
+
+async def _transcribed(turn: Turn, audio: bytes | None, service) -> tuple[str | None, float]:
+    """(text, cost) from the speech service: the answer fetched ahead when there is one, else a call now."""
+    if not audio:
+        return None, 0.0
+    if turn.pre and turn.pre.stt_done:
+        return turn.pre.stt
+    return await service(audio)
 
 
 async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
@@ -305,17 +571,14 @@ async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
     if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
         await turn.say(C.t("voice_later"))          # today's model budget is spent
         return
-    text, cost = await stt.transcribe_openai(audio) if audio else (None, 0.0)
+    text, cost = await _transcribed(turn, audio, stt.transcribe_openai)
     if text is None or len(text) > get_settings().max_message_chars:
         await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost)]))
         await turn.say(C.t("voice_unclear"))
         return
-    names = await fetchall(turn.conn, """select name_raw from customers where seller_id=%s
-                                         union select name_raw from suppliers where seller_id=%s""",
-                           (turn.seller["id"], turn.seller["id"]))
-    text = stt.known_names(text, [n["name_raw"] for n in names])
+    text = stt.known_names(text, [n["name_raw"] for n in await _known_names(turn)])
     await turn.conn.execute("update messages set transcript=%s where id=%s", (text, turn.msg_id))
-    heard = await (await _parser(turn)).parse(text, await _context(turn))
+    heard = await _parse(turn, text)
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
     if r is not None and (r.type in ("question", "help", "other") or r.type == "prompt_answer" and turn.pending):
@@ -338,12 +601,12 @@ async def _voice_english(turn: Turn, audio: bytes | None) -> None:
     if isinstance(await _parser(turn), RulesOnlyParser) and get_settings().parser_mode != "rules":
         await turn.say(C.t("voice_off"))            # today's model budget is spent
         return
-    text, cost = await stt.transcribe_english(audio) if audio else (None, 0.0)
+    text, cost = await _transcribed(turn, audio, stt.transcribe_english)
     if text is None or len(text) > get_settings().max_message_chars:
         await turn.say(C.t("voice_english"))
         return
     await turn.conn.execute("update messages set transcript=%s where id=%s", (text, turn.msg_id))
-    heard = await (await _parser(turn)).parse(text, await _context(turn))
+    heard = await _parse(turn, text)
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="deepseek-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
     if r is None or r.type == "other" or r.confidence < LOW:
@@ -470,7 +733,7 @@ async def _maybe_sale_during_signup(turn: Turn, kind: str) -> bool:
     r = RulesParser(turn.lex).parse(turn.text)
     if r.type not in ("sale", "return") or r.confidence < HIGH:
         return False
-    outcome = await (await _parser(turn)).parse(turn.text, await _context(turn))
+    outcome = await _parse(turn, turn.text)
     await _log_runs(turn, outcome)
     res = outcome.result or r
     if res.type not in ("sale", "return") or res.confidence < HIGH:
@@ -528,8 +791,9 @@ async def _context(turn: Turn) -> ParseContext:
 async def _recent(turn: Turn, n: int, hours: int) -> list[dict]:
     """The last n messages before this one, oldest first. Links are cut: they open the seller's data."""
     rows = await fetchall(turn.conn, """select direction, coalesce(transcript, body) as body from messages
-        where seller_id=%s and id <> %s and created_at > %s and coalesce(transcript, body, '') <> '' order by seq desc limit %s""",
-                          (turn.seller["id"], turn.msg_id, clock.now() - timedelta(hours=hours), n))
+        where seller_id=%s and id <> %s and (%s::bigint is null or seq < %s) and created_at > %s
+        and coalesce(transcript, body, '') <> '' order by seq desc limit %s""",
+                          (turn.seller["id"], turn.msg_id, turn.seq, turn.seq, clock.now() - timedelta(hours=hours), n))
     return [{"direction": r["direction"], "body": re.sub(r"https?://\S+", "[link]", r["body"])} for r in reversed(rows)]
 
 
@@ -568,7 +832,7 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
             return
     # Number answers to "How much is it?"
     if p and p["kind"] == "credit_amount":
-        m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*([a-z$ ]*)", _prep(text).replace(" zzsep ", " "))
+        m = _credit_amount_answer(text)
         if m:
             await _answer_credit_amount(turn, float(m.group(1).replace(",", ".")), m.group(2).strip() or None)
             return
@@ -585,26 +849,44 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
                                                 prompt_answer=PromptAnswer(answer="value", value_text=text)))
         return
     quick = RulesParser(turn.lex).parse(text, p["kind"] if p else None)
-    result: ParseResult | None = None
-    if quick.type in ("settings", "help") and quick.confidence >= 0.95 or \
-            quick.question and quick.question.intent == "exchange_rate":
-        result = quick
-    elif p and quick.type == "prompt_answer" and quick.confidence >= 0.9:
-        result = quick
+    result: ParseResult | None = quick if _quick_decides(quick, p) else None
     if result is None:
-        outcome = await (await _parser(turn)).parse(text, await _context(turn))
+        outcome = await _parse(turn, text)
         await _log_runs(turn, outcome)
         result = outcome.result
         if result is None:
             await turn.conn.execute("update messages set status='parse_pending' where id=%s", (turn.msg_id,))
             if not retry:
-                recent = await fetchval(turn.conn, """select count(*) from messages where seller_id=%s and direction='outbound'
-                                                      and body=%s and created_at > %s""",
-                                        (turn.seller["id"], C.t("processing_later"), clock.now() - timedelta(minutes=15)))
-                if not recent:
-                    await turn.say(C.t("processing_later"))
+                await _say_processing_later(turn)
             return
     await _dispatch(turn, result)
+
+
+def _credit_amount_answer(text: str):
+    return re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*([a-z$ ]*)", _prep(text).replace(" zzsep ", " "))
+
+
+def _quick_decides(quick: ParseResult, pending: dict | None) -> bool:
+    """Fixed commands, help, the exchange rate and plain answers to an open question never go to the model."""
+    if quick.type in ("settings", "help") and quick.confidence >= 0.95:
+        return True
+    if quick.question and quick.question.intent == "exchange_rate":
+        return True
+    return bool(pending) and quick.type == "prompt_answer" and quick.confidence >= 0.9
+
+
+def _answers_without_model(turn: Turn, text: str) -> bool:
+    """True when _process_text settles this text itself, or may: the same checks, in the same order.
+    Only used to decide whether a model call is worth making ahead of time."""
+    p = turn.pending
+    kind = p["kind"] if p else None
+    if kind == "credit_amount" and _credit_amount_answer(text):
+        return True
+    if not p and _yes(text) and not text.strip().isdigit():
+        return True
+    if kind == "clarify" and currency_answer(text):
+        return True
+    return _quick_decides(RulesParser(turn.lex).parse(text, kind), p)
 
 
 
