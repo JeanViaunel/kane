@@ -147,3 +147,38 @@ async def test_the_privacy_page_says_what_is_sent(db, monkeypatch):
         assert "including the names in them" in page and "placeholder" not in page
     monkeypatch.undo()
     reset_settings()
+
+
+def test_strict_replaces_an_everyday_name_in_lower_case_too():
+    assert Mask([("customer", "Jan")], strict=True).hide("jan peye 50") == "Kliyan_A peye 50"
+    assert Mask([("customer", "Jan")]).hide("jan peye 50") == "jan peye 50"
+
+
+@pytest.mark.db
+async def test_a_labelled_example_is_stored_without_names_or_phone_numbers(chat):
+    """Review finding 23. The example comes from a correction of a credit sale to a named customer."""
+    from kane.db import fetchone, transaction
+    await chat.say("Jan pran 2 diri 60 a kredi")
+    await chat.say("non, se te lwil pa diri")
+    async with transaction() as c:
+        row = await fetchone(c, "select * from labeled_examples")
+        ids = [str(v) for v in (await fetchone(c, "select s.id as a, c.id as b from sellers s, customers c")).values()]
+    assert row is not None and row["anonymized"]
+    stored = json.dumps([row["input_text"], row["model_output"], row["gold_output"]])
+    assert "jan" not in stored.lower()
+    assert row["input_text"] == "Kliyan_A pran 2 diri 60 a kredi" and row["model_output"]["sales"][0]["customer_raw"] == "Kliyan_A"
+    assert not any(i in stored for i in ids) and "seller_id" not in stored      # nothing that points back at her rows
+
+
+@pytest.mark.db
+async def test_examples_written_before_are_marked_and_not_shareable(chat):
+    from kane.db import fetchone, transaction
+    async with transaction() as c:
+        seller = await fetchone(c, "select id from sellers")
+        await c.execute("""insert into labeled_examples (seller_id, input_text, input_kind, model_output, gold_output,
+                           label_source, model_version, shareable, anonymized)
+                           values (%s, 'Jan peye 50', 'text', '{}', '{}', 'staff', 'm', true, false)""", (seller["id"],))
+        with open("migrations/014_examples_anonymized.sql") as f:
+            await c.execute(f.read())
+        row = await fetchone(c, "select shareable, anonymized from labeled_examples")
+    assert row == {"shareable": False, "anonymized": False}

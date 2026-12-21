@@ -51,7 +51,9 @@ class Mask:
     """One seller's names and their stand-ins. The same name always gets the same stand-in within one Mask."""
 
     def __init__(self, names: list[tuple[str, str]] | None = None, product_words: set[str] | frozenset = frozenset(),
-                 enabled: bool = True):
+                 enabled: bool = True, strict: bool = False):
+        """strict: replace a name that is also an everyday word wherever it stands, capital or not. For text that is
+        stored for later use, where a stand-in too many costs nothing and a name left in does."""
         self.enabled = enabled
         self._real: dict[str, str] = {}                    # 'kliyan_a' -> 'Madan Jak'
         self._patterns: list[tuple[re.Pattern, str, bool]] = []   # (pattern over folded text, stand-in, capital needed)
@@ -71,7 +73,7 @@ class Mask:
         for folded, stand_in in sorted(entries, key=lambda e: -len(e[0])):      # "madan jak" before "jak"
             words = [re.escape(w) for w in folded.split()]
             self._patterns.append((re.compile(r"(?<![a-z0-9_])" + r"\s*".join(words) + r"(?![a-z0-9_])"), stand_in,
-                                   folded in EVERYDAY))
+                                   folded in EVERYDAY and not strict))
 
     def __bool__(self) -> bool:
         return self.enabled and bool(self._patterns)
@@ -94,6 +96,16 @@ class Mask:
         for a, b, stand_in in sorted(spans, reverse=True):
             text = text[:a] + stand_in + text[b:]
         return PHONE.sub(PHONE_STAND_IN, text)
+
+    def hide_all(self, value: Any) -> Any:
+        """hide() on every string inside lists and dicts."""
+        if isinstance(value, str):
+            return self.hide(value)
+        if isinstance(value, list):
+            return [self.hide_all(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.hide_all(v) for k, v in value.items()}
+        return value
 
     def show(self, text: str | None) -> str | None:
         """Stand-ins put back. A phone number that was hidden stays hidden: nothing downstream needs it."""

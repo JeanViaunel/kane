@@ -1302,6 +1302,17 @@ def _items_from_text(turn: Turn, text: str) -> list[Item]:
     return [Item(product_raw=text[:40], quantity=1)]
 
 
+_ROW_IDS = {"id", "seller_id", "customer_id", "message_id", "sale_event_id"}     # they point back at one seller's rows
+
+
+def _without_ids(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_ids(v) for k, v in value.items() if k not in _ROW_IDS}
+    if isinstance(value, list):
+        return [_without_ids(v) for v in value]
+    return value
+
+
 async def _labeled(turn: Turn, event_ids: list, model_output: dict | None, gold: dict | None, source: str) -> None:
     if not model_output or not gold:
         return
@@ -1309,11 +1320,17 @@ async def _labeled(turn: Turn, event_ids: list, model_output: dict | None, gold:
                           (event_ids[0],)) if event_ids else turn.text
     has_customer = await fetchval(turn.conn, "select bool_or(on_credit) from sale_events where id = any(%s::uuid[])",
                                   (event_ids,)) if event_ids else False
+    # Anonymized as it is written (§14.8): every name in the notebook and every phone number becomes a stand-in, in
+    # the text and in both readings. Always, whatever MASK_NAMES says: this text is kept, not just passed on.
+    mask = Mask(await _names(turn), frozenset(turn.lex or ()), strict=True)
+
+    def plain(reading) -> str:
+        return json.dumps(mask.hide_all(_without_ids(json.loads(json.dumps(reading, default=str)))))
     await turn.conn.execute("""
         insert into labeled_examples (seller_id, input_text, input_kind, model_output, gold_output, label_source,
-                                      model_version, shareable)
-        values (%s,%s,'text',%s,%s,%s,%s,%s)""",
-                            (turn.seller["id"], body or "", json.dumps(model_output, default=str), json.dumps(gold, default=str),
+                                      model_version, shareable, anonymized)
+        values (%s,%s,'text',%s,%s,%s,%s,%s,true)""",
+                            (turn.seller["id"], mask.hide(body or "") or "", plain(model_output), plain(gold),
                              source, (model_output or {}).get("parser", "unknown"),
                              bool(turn.seller["training_consent"]) and not has_customer))
 
