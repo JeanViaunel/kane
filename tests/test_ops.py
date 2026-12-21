@@ -267,6 +267,20 @@ async def test_global_spend_cap_switches_to_rules_until_midnight(db, ops_chat):
         assert not await access.rules_only(c)
 
 
+async def test_the_lower_daily_budget_alerts_when_it_switches_everyone_to_the_rules_parser(chat, ops_chat):
+    """Review finding 19: with the defaults the 1 USD budget always triggers first, and it used to be silent."""
+    async with transaction() as c:
+        await c.execute("insert into parse_runs (parser, prompt_version, cost_usd_estimate, created_at) values ('m','t',1.5,%s)",
+                        (clock.now(),))
+    r = await ops.run_checks(force=True)
+    assert r["opened"] == ["budget"] and "DAILY_LLM_BUDGET_USD" in ops_chat[-1][1] and "rules parser" in ops_chat[-1][1]
+    async with transaction() as c:
+        assert not await access.rules_only(c)                          # the 10 USD cap itself is not reached
+    assert (await ops.run_checks(force=True))["opened"] == []          # told once
+    clock.set_now(START + dt.timedelta(days=1))
+    assert (await ops.run_checks(force=True))["closed"] == ["budget"]
+
+
 async def test_one_nudge_for_a_new_seller_without_sales(chat, sent):
     clock.set_now(START + dt.timedelta(hours=1))
     assert await ops.run_nudges() == 0            # too soon

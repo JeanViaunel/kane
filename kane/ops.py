@@ -149,6 +149,11 @@ async def _conditions(conn) -> dict[str, str]:
     if spent >= s.daily_spend_cap_usd:
         found["spend"] = (f"Model spend today is {_fmt_usd(spent)}, past the {_fmt_usd(s.daily_spend_cap_usd)} cap. "
                           "Everyone uses the rules parser until midnight in Haiti.")
+    elif s.daily_llm_budget_usd and spent >= s.daily_llm_budget_usd:
+        # The lower of the two limits. It used to switch everyone to the rules parser with only a log line.
+        found["budget"] = (f"Model spend today is {_fmt_usd(spent)}, past the {_fmt_usd(s.daily_llm_budget_usd)} daily budget "
+                           "(DAILY_LLM_BUDGET_USD). Everyone uses the rules parser until midnight in Haiti. "
+                           "Raise the budget in .env if this is too low for a normal day.")
     local = now.astimezone(access.metrics_tz()).time()
     if time(12, 0) <= local < time(20, 0):
         week = await fetchval(conn, """select count(distinct seller_id) from messages where direction = 'inbound'
@@ -187,6 +192,7 @@ RESOLVED = {"jobs": "No more failed background jobs in the last hour.",
             "send": "Replies are sending again.",
             "voice": "Voice notes are being understood again.",
             "spend": "Model spend is back under the daily cap.",
+            "budget": "A new day: the model budget is available again.",
             "silent": "Seller messages are arriving again."}
 
 

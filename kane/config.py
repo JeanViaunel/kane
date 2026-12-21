@@ -84,7 +84,9 @@ class Settings:
     assemblyai_api_key: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_API_KEY", ""))
     assemblyai_speech_model: str = field(default_factory=lambda: os.environ.get("ASSEMBLYAI_SPEECH_MODEL", ""))
 
-    # Guardrails: past this much model spend in a UTC day, the built-in rules parser takes over until midnight.
+    # Guardrails: past this much model spend in a Haiti day, the built-in rules parser takes over until midnight
+    # there, and the operator gets an alert. With the defaults this limit (1 USD) is reached long before
+    # DAILY_SPEND_CAP_USD (10 USD) below; set it to 0 to keep only the cap.
     daily_llm_budget_usd: float = field(default_factory=lambda: _float("DAILY_LLM_BUDGET_USD", 1.0))
     max_message_chars: int = field(default_factory=lambda: int(os.environ.get("MAX_MESSAGE_CHARS") or 800))
 
