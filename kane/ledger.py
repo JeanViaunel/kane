@@ -410,8 +410,10 @@ async def find_by_time(conn, seller: dict, hint: str | None) -> tuple[dict | Non
     tz = tz_of(seller)
     today = local_now(seller).date()
     start, _ = local_day_bounds(seller, today - timedelta(days=1))
-    rows = await fetchall(conn, """select * from sale_events where seller_id = %s and status = 'active'
-                                   and occurred_at >= %s order by occurred_at""", (seller["id"], start))
+    # Same minute: in the order the seller sent them, so "1" and "2" always name the same sales.
+    rows = await fetchall(conn, """select e.* from sale_events e join messages m on m.id = e.message_id
+                                   where e.seller_id = %s and e.status = 'active' and e.occurred_at >= %s
+                                   order by e.occurred_at, m.seq, e.created_at, e.id""", (seller["id"], start))
 
     def gap(row: dict) -> int:
         at = row["occurred_at"].astimezone(tz)
