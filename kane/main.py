@@ -215,12 +215,12 @@ PRIVACY = """<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta na
 <p>Kanè se yon kaye lavant sou WhatsApp pou ti machann. Nou kenbe mesaj ou voye ba nou, vant ak lis kredi ou, pou nou ka montre w total ou yo. Nou pa janm vann done w, e nou pa janm ekri kliyan w yo.</p>
 <p>Ou ka mande yon kopi tout done w nenpòt lè (ekri VOYE DONE M) oswa efase tout (ekri EFASE TOUT). Si w pa vle resevwa mesaj nou ankò, ekri STOP.</p>
 <p>{backups_ht}</p>
-<p>Pou analize mesaj yo, nou itilize sèvis {reader_ht} ak, pou nòt vokal, {voice}. Done yo estoke sou yon sèvè Kanè jere.</p>
+<p>Pou analize mesaj yo, nou itilize sèvis {reader_ht} ak, pou nòt vokal, {voice}. {names_ht} Done yo estoke sou yon sèvè Kanè jere.</p>
 <h2>Privacy</h2>
 <p>Kanè is a WhatsApp sales notebook for small traders. We keep the messages you send, your sales and your credit list so we can show you your totals. We never sell your data and never contact your customers.</p>
 <p>You can get a copy of all your data at any time (write VOYE DONE M) or delete everything (write EFASE TOUT). To stop our messages, write STOP.</p>
 <p>{backups_en}</p>
-<p>Messages are read by {reader_en} and, for voice notes, {voice}. Data is stored on a server that Kanè manages.</p>
+<p>Messages are read by {reader_en} and, for voice notes, {voice}. {names_en} Data is stored on a server that Kanè manages.</p>
 </body></html>"""
 
 
@@ -233,6 +233,16 @@ BACKUPS = (("Lè w efase tout, done w yo disparèt nan Kanè menm lè a. Kopi se
             "When you delete everything, your data is removed from Kanè at once."))
 
 
+# What that company sees of names: (Kreyòl, English), with MASK_NAMES on and off. A voice note is sent as recorded.
+NAMES = (("Anvan yon mesaj ekri ale, nou ranplase non ki deja nan kaye w (kliyan, founisè, non pa w) ak nimewo telefòn "
+          "pa yon mo san sans. Yon non ou ekri pou premye fwa ale jan ou ekri l. Yon nòt vokal ale jan ou anrejistre l.",
+          "Before a written message is sent, the names already in your notebook (customers, suppliers, your own) and "
+          "phone numbers are replaced by placeholder words. A name you write for the first time is sent as written. "
+          "A voice note is sent as recorded."),
+         ("Mesaj yo ale jan ou ekri yo, ak non ki ladan yo.",
+          "Messages are sent as you write them, including the names in them."))
+
+
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy():
     s = get_settings()
@@ -240,5 +250,7 @@ async def privacy():
     b_ht, b_en = BACKUPS[0 if s.backup_retention_days > 0 else 1]
     return HTMLResponse(PRIVACY.replace("{reader_ht}", ht).replace("{reader_en}", en)
                         .replace("{voice}", stt.service())
+                        .replace("{names_ht}", NAMES[0 if s.mask_names else 1][0])
+                        .replace("{names_en}", NAMES[0 if s.mask_names else 1][1])
                         .replace("{backups_ht}", b_ht.format(days=s.backup_retention_days))
                         .replace("{backups_en}", b_en.format(days=s.backup_retention_days)))

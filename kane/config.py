@@ -57,6 +57,8 @@ class Settings:
     twilio_account_sid: str = field(default_factory=lambda: os.environ.get("TWILIO_ACCOUNT_SID", ""))
     twilio_auth_token: str = field(default_factory=lambda: os.environ.get("TWILIO_AUTH_TOKEN", ""))
     twilio_from_number: str = field(default_factory=lambda: os.environ.get("TWILIO_FROM_NUMBER", ""))
+    # Known names and phone numbers are replaced by stand-ins in what goes to the model provider. See kane/masking.py.
+    mask_names: bool = field(default_factory=lambda: _bool("MASK_NAMES", True))
     # SMS sender numbers can be forged. Off unless switched on, even with the Twilio values set. See kane/smscode.py.
     sms_enabled: bool = field(default_factory=lambda: _bool("SMS_ENABLED", False))
     sms_poll_seconds: float = field(default_factory=lambda: _float("SMS_POLL_SECONDS", 5.0))

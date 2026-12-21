@@ -34,6 +34,7 @@ from . import catalog as C
 from . import access, channels, clock, ledger, questions, rates, report, smalltalk, smscode, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
+from .masking import Mask
 from .export import delete_everything, new_export_url, new_token
 from .normalize import currency_answer, UNIT_WORDS, money, norm_word, parse_clock, resolve_currency, to_htg
 from .outbound import Outbox
@@ -836,7 +837,17 @@ async def _context(turn: Turn) -> ParseContext:
         known=turn.lex,
         history=[("Seller" if h["direction"] == "inbound" else "Kanè", " ".join(h["body"].split())[:200])
                  for h in await _recent(turn, 6, 2)],
+        names=await _names(turn),
     )
+
+
+async def _names(turn: Turn) -> list[tuple[str, str]]:
+    """Every name in this seller's notebook, hers included: what must not go to a model provider as written."""
+    rows = await fetchall(turn.conn, """select 'customer' as kind, name_raw from customers where seller_id = %s
+                                        union all select 'supplier', name_raw from suppliers where seller_id = %s""",
+                          (turn.seller["id"], turn.seller["id"]))
+    own = [("seller", turn.seller["display_name"])] if turn.seller.get("display_name") else []
+    return own + [(r["kind"], r["name_raw"]) for r in rows]
 
 
 async def _recent(turn: Turn, n: int, hours: int) -> list[dict]:
@@ -1007,7 +1018,10 @@ async def _smalltalk(turn: Turn, fallback: str) -> None:
     if used["refusals"] >= smalltalk.MAX_REFUSALS_PER_DAY:
         fallback = "off_topic"
     if chat and turn.text and smalltalk.allowed(used["chats"], used["refusals"]):
-        reply, topic, run = await chat(turn.text, await _recent(turn, 10, 12), C.lang())
+        mask = Mask(await _names(turn), frozenset(turn.lex or ()), enabled=get_settings().mask_names)
+        history = [{**h, "body": mask.hide(h["body"])} for h in await _recent(turn, 10, 12)]
+        reply, topic, run = await chat(mask.hide(turn.text), history, C.lang())
+        reply = mask.show(reply)
         fallback = smalltalk.FIXED_REPLY.get(topic, fallback)
         await _log_runs(turn, ParseOutcome(None, [run]))
     await turn.say(reply or C.t(fallback, url=get_settings().public_base_url + "/privacy"))

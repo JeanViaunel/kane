@@ -17,7 +17,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from . import clock, smalltalk
 from .config import get_settings
+from .masking import Mask
 from .rules_parser import RulesParser, _prep
 from .schema import INTENTS, MESSAGE_TYPES, PARSE_SCHEMA, ParseResult
 
@@ -48,6 +49,9 @@ class ParseContext:
     known: dict[str, str] = field(default_factory=dict)                    # alias_norm -> canonical (all)
     history: list[tuple[str, str]] = field(default_factory=list)            # (Seller | Kanè, text), oldest first
     examples: list[tuple[str, dict]] = field(default_factory=list)         # similar confirmed examples (§9.1 step 2)
+    names: list[tuple[str, str]] = field(default_factory=list)             # (customer | supplier | seller, name): kept
+    #                                                                        out of what is sent, see masking.py
+    names_note: str | None = None                                          # set by masked(): how to read the stand-ins
 
 
 @dataclass
@@ -205,7 +209,29 @@ def seller_context_text(ctx: ParseContext) -> str:
         parts.append("Recent chat, oldest first (context only, see rule 19):\n" + "\n".join(
             f"{who}: {body}" for who, body in ctx.history))
     parts.append(f"Pending question: {ctx.pending_question or 'none'}")
+    if ctx.names_note:
+        parts.append(ctx.names_note)
     return "\n".join(parts)
+
+
+def masked(text: str, ctx: ParseContext) -> tuple[str, ParseContext, Mask]:
+    """The message and its context as they may leave the server: known names and phone numbers replaced."""
+    mask = Mask(ctx.names, frozenset(ctx.known), enabled=get_settings().mask_names)
+    if not mask.enabled:
+        return text, ctx, mask
+    out = replace(ctx, names=[],
+                  pending_question=mask.hide(ctx.pending_question),
+                  history=[(who, mask.hide(body)) for who, body in ctx.history],
+                  examples=[(mask.hide(m), json.loads(mask.hide(json.dumps(o, ensure_ascii=False)))) for m, o in ctx.examples],
+                  names_note=mask.note)
+    return mask.hide(text), out, mask
+
+
+def unmasked(result: ParseResult | None, mask: Mask) -> ParseResult | None:
+    """The model's reading with the real names back in place of the stand-ins."""
+    if result is None or not mask:
+        return result
+    return ParseResult.model_validate(mask.show_all(result.model_dump()))
 
 
 # ---------------------------------------------------------------------------
@@ -354,16 +380,17 @@ class ClaudeParser:
 
     async def parse(self, text: str, ctx: ParseContext) -> ParseOutcome:
         runs: list[RunInfo] = []
-        result, run = await self._call(self.model, text, ctx)
+        sent, sent_ctx, mask = masked(text, ctx)             # what leaves the server; names come back just below
+        result, run = await self._call(self.model, sent, sent_ctx)
         runs.append(run)
         api_down = result is None and run.output is None and run.error is not None and not run.error.startswith(("stop_reason", "invalid"))
         if (result is None or result.confidence < 0.6) and not api_down and self.escalation_model:
-            better, run2 = await self._call(self.escalation_model, text, ctx)
+            better, run2 = await self._call(self.escalation_model, sent, sent_ctx)
             runs.append(run2)
             if better is not None and (result is None or better.confidence >= result.confidence):
                 result = better
         if result is not None:
-            return ParseOutcome(result, runs)
+            return ParseOutcome(unmasked(result, mask), runs)
         # Both models failed: rules parser (§19)
         rules = RulesParser(ctx.known).parse(text, ctx.pending_kind)
         runs.append(RunInfo(parser="rules", prompt_version=PROMPT_VERSION, output=rules.model_dump()))
