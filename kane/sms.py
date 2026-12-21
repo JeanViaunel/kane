@@ -14,6 +14,7 @@ import httpx
 from . import clock
 from .config import get_settings
 from .db import fetchval, transaction
+from .sending import Sent, failed_http
 from .whatsapp import Inbound
 
 log = logging.getLogger("kane.sms")
@@ -75,11 +76,11 @@ async def send_text(to_e164: str, body: str) -> tuple[str, str | None]:
             except ValueError:
                 code = None
             log.error("SMS send failed: %s, Twilio code %s", r.status_code, code)
-            return "failed", None
+            return failed_http(r.status_code)
         return "sent", r.json().get("sid")
     except (httpx.HTTPError, ValueError) as e:
         log.error("SMS send error: %s", type(e).__name__)
-        return "failed", None
+        return Sent("failed")
 
 
 def parse_message(m: dict) -> Inbound | None:

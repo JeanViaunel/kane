@@ -13,6 +13,7 @@ import httpx
 
 from .catalog import CODES, TELEGRAM_MENU
 from .config import get_settings
+from .sending import Sent, failed_http
 from .whatsapp import Inbound
 
 log = logging.getLogger("kane.telegram")
@@ -74,11 +75,19 @@ async def send_text(chat_id: str, body: str, buttons: list[list[str]] | None = N
             r = await client.post(_url("sendMessage"), json=data)
         if r.status_code >= 400:
             log.error("Telegram send failed: %s", r.status_code)
-            return "failed", None
+            return failed_http(r.status_code, _retry_after(r))
         return "sent", f"{chat_id}:{r.json()['result']['message_id']}"
     except (httpx.HTTPError, KeyError, ValueError) as e:
         log.error("Telegram send error: %s", type(e).__name__)
-        return "failed", None
+        return Sent("failed")
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    """Telegram says how long to wait when it answers 429 (too many messages)."""
+    try:
+        return float(r.json()["parameters"]["retry_after"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 async def download_media(file_id: str) -> bytes | None:

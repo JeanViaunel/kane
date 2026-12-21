@@ -5,6 +5,7 @@ commit. Each one is a row in the immutable messages log with a cost estimate.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, time, timedelta
 
 from . import clock
@@ -13,6 +14,8 @@ from .db import fetchall, fetchone, fetchval, transaction
 from . import catalog as C
 from . import channels, sms
 from .access import outbound_held
+
+log = logging.getLogger("kane.outbound")
 
 QUIET_START = time(21, 30)
 QUIET_END = time(6, 30)
@@ -95,11 +98,25 @@ async def _buttons(conn, seller: dict) -> list[list[str]]:
     return [[C.word(C.TELEGRAM_MENU[c][1]) for c in row] for row in C.TELEGRAM_BUTTONS]
 
 
+MAX_SENDS = 3                                                  # tries for one reply (§7.12)
+BACKOFF = (timedelta(seconds=30), timedelta(minutes=5))        # wait after the 1st and the 2nd failed try
+STALE_SENDING = timedelta(minutes=5)                           # a claim this old was cut off by a restart
+GIVE_UP_AFTER = timedelta(hours=6)                             # an older reply would only confuse: it is left alone
+
+
 async def send_queued(message_id) -> None:
+    """Send one reply, once. It is claimed ('sending') in the database before the network call, so two senders
+    can't both send it. A failed send stays 'failed' with the time of its next try (resend_failed_queued)."""
+    now = clock.now()
     async with transaction() as conn:
-        row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, s.phone_e164, s.language, s.status as seller_status, s.id as seller_id from messages m
-                                      join sellers s on s.id = m.seller_id where m.id = %s for update""", (message_id,))
-        if not row or row["status"] != "queued":
+        row = await fetchone(conn, """select m.id, m.body, m.status, m.channel, m.send_attempts, m.next_send_at,
+                                             s.phone_e164, s.language, s.status as seller_status, s.id as seller_id
+                                      from messages m join sellers s on s.id = m.seller_id where m.id = %s for update of m""",
+                             (message_id,))
+        if not row or row["status"] not in ("queued", "failed"):
+            return
+        if row["status"] == "failed" and (row["send_attempts"] >= MAX_SENDS or row["next_send_at"] is None
+                                          or row["next_send_at"] > now):
             return
         if await outbound_held(conn):
             # The admin switched sending off: the reply is kept, marked 'held', and never sent later.
@@ -113,23 +130,63 @@ async def send_queued(message_id) -> None:
         if row["channel"] == "telegram":
             C.use(row["language"])
             buttons = await _buttons(conn, {"id": row["seller_id"], "status": row["seller_status"]})
-    status, provider_id = await channels.send(row["channel"], row["phone_e164"], row["body"], buttons)
+        await conn.execute("update messages set status='sending', send_attempts = send_attempts + 1, next_send_at = %s where id=%s",
+                           (now, message_id))
+    attempt = row["send_attempts"] + 1
+    try:
+        result = await channels.send(row["channel"], row["phone_e164"], row["body"], buttons)
+    except Exception as e:                       # a channel must never take the reply down with it
+        log.exception("send of %s raised %s", message_id, type(e).__name__)
+        result = ("failed", None)
+    status, provider_id = result
+    retry = getattr(result, "retry", None)
     async with transaction() as conn:
-        await conn.execute("""update messages set status=%s, provider_message_id=coalesce(%s, provider_message_id),
-                              cost_usd_estimate=%s where id=%s""", (status, provider_id, cost, message_id))
+        if status == "failed":
+            if retry is False or attempt >= MAX_SENDS:
+                again, attempt = None, max(attempt, MAX_SENDS) if retry is False else attempt     # final
+            else:
+                wait = timedelta(seconds=float(retry)) if retry else BACKOFF[min(attempt, len(BACKOFF)) - 1]
+                again = clock.now() + wait
+            await conn.execute("""update messages set status='failed', next_send_at=%s, send_attempts=%s
+                                  where id=%s and status='sending'""", (again, attempt, message_id))
+        else:
+            await conn.execute("""update messages set status=%s, provider_message_id=coalesce(%s, provider_message_id),
+                                  cost_usd_estimate=%s, next_send_at=null where id=%s and status='sending'""",
+                               (status, provider_id, cost, message_id))
+
+
+# A delivery report only moves a reply forward. Meta's reports can arrive out of order ("read" before "delivered").
+_MAY_FOLLOW = {"sent": ("queued", "sending"), "delivered": ("queued", "sending", "sent"),
+               "read": ("queued", "sending", "sent", "delivered"), "failed": ("queued", "sending", "sent")}
 
 
 async def update_status(provider_message_id: str, status: str) -> None:
+    before = _MAY_FOLLOW.get(status)
+    if not before or not provider_message_id:
+        return
     async with transaction() as conn:
-        await conn.execute("""update messages set status=%s where provider_message_id=%s and direction='outbound'
-                              and status <> 'read'""", (status, provider_message_id))
+        # A reply the provider reports as failed after taking it is final: sending the same text again won't help.
+        await conn.execute("""update messages set status=%s, next_send_at=null,
+                                     send_attempts = case when %s = 'failed' then greatest(send_attempts, %s) else send_attempts end
+                              where provider_message_id=%s and direction='outbound' and status = any(%s)""",
+                           (status, status, MAX_SENDS, provider_message_id, list(before)))
 
 
 async def resend_failed_queued() -> int:
-    """Messages left 'queued' (the process stopped between commit and send) are sent by the scheduler."""
+    """Scheduler job, once a minute. Sends what is still owed to sellers:
+      - replies left 'queued' (the process stopped between commit and send),
+      - replies whose send failed, when their next try is due (MAX_SENDS tries in all, then they stay 'failed'),
+      - replies left 'sending' by a restart in the middle of a send (that try counts).
+    Returns how many it tried."""
+    now = clock.now()
     async with transaction() as conn:
-        rows = await fetchall(conn, """select id from messages where direction='outbound' and status='queued'
-                                       and created_at < %s limit 50""", (clock.now() - timedelta(minutes=2),))
+        await conn.execute("""update messages set status='failed', next_send_at=%s where direction='outbound'
+                              and status='sending' and next_send_at < %s""", (now, now - STALE_SENDING))
+        rows = await fetchall(conn, """select id from messages where direction='outbound' and created_at > %s
+                                       and (status='queued' and created_at < %s
+                                            or status='failed' and send_attempts < %s and next_send_at <= %s)
+                                       order by seq limit 50""",
+                              (now - GIVE_UP_AFTER, now - timedelta(minutes=2), MAX_SENDS, now))
     for r in rows:
         await send_queued(r["id"])
     return len(rows)

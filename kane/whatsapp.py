@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import httpx
 
 from .config import get_settings
+from .sending import Sent, failed_http
 
 log = logging.getLogger("kane.whatsapp")
 
@@ -101,12 +102,12 @@ async def send_text(to_e164_number: str, body: str) -> tuple[str, str | None]:
             r = await client.post(url, json=data, headers={"Authorization": f"Bearer {s.wa_access_token}"})
         if r.status_code >= 400:
             log.error("WA send failed %s: %s", r.status_code, r.text[:300])
-            return "failed", None
+            return failed_http(r.status_code)
         mid = ((r.json().get("messages") or [{}])[0]).get("id")
         return "sent", mid
-    except httpx.HTTPError as e:
-        log.error("WA send error: %s", e)
-        return "failed", None
+    except (httpx.HTTPError, ValueError) as e:
+        log.error("WA send error: %s", type(e).__name__)
+        return Sent("failed")
 
 
 async def download_media(media_id: str) -> bytes | None:
