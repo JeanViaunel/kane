@@ -227,6 +227,9 @@ FRENCH: dict[str, str] = {
                    "- Sol : \"je suis dans un sol 250 chaque jour, 20 personnes, mon tour est 5\", \"j'ai payé le sol\"\n"
                    "- Pas de marché : \"pas de marché aujourd'hui\"\n"
                    "- Page prêt : PAGE PRÊT"),
+    # Added with the December 2026 review fixes.
+    "sale_pick": "J'ai trouvé {n} ventes vers cette heure :\n{options}\nLaquelle ? Répondez avec son numéro.",
+    "sale_time_none": "Je n'ai pas trouvé de vente vers {time}. Je n'ai rien changé.",
 }
 
 # French third entries for the word tables in catalog.py (report page, loan page, units, dates).

@@ -6,6 +6,7 @@ All functions take an open connection so the caller decides the transaction boun
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from typing import Any
@@ -317,7 +318,10 @@ async def snapshot(conn, event_id) -> dict:
 
 async def find_target(conn, seller_id, target: str = "last", hint: str | None = None,
                       product: str | None = None) -> dict | None:
-    """Which sale a correction or void points at (§4.4). Default: the seller's last active sale."""
+    """Which sale a correction or void points at (§4.4). Default: the seller's last active sale.
+    A sale named by its time is found by find_by_time, never here: a time must not fall back to "the last one"."""
+    if target == "by_time":
+        raise ValueError("a sale named by its time is looked up with find_by_time")
     rows = await fetchall(conn, """
         select * from sale_events where seller_id = %s and status = 'active'
         order by created_at desc limit 20""", (seller_id,))
@@ -335,7 +339,63 @@ async def find_target(conn, seller_id, target: str = "last", hint: str | None = 
             items = await event_items(conn, r["id"])
             if any(i["product_norm"] == pnorm for i in items):
                 return r
+        if target == "by_description" and not product:
+            return None          # "cancel the oil sale" with no oil sale: say so, don't cancel another one
     return rows[0]
+
+
+TIME_WINDOW_MINUTES = 5       # "the 3:30 sale" may have been written down at 3:27 or 3:34
+
+
+def hours_of_hint(hint: str | None) -> tuple[list[int], int] | None:
+    """'15:30' -> ([15], 30). '3:30' -> ([3, 15], 30): no am or pm was said, so both are looked at.
+    '03:30' (two digits) and anything from 13 up are taken as written."""
+    m = re.search(r"(\d{1,2})\s*(?:[:hèe]\s*(\d{2}))?", hint or "")
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    low = (hint or "").lower()
+    if re.search(r"\b(pm|diswa|aswe|apremidi|soir|evening|afternoon)\b", low) and hour < 12:
+        return [hour + 12], minute
+    if re.search(r"\b(am|maten|dimaten|matin|morning)\b", low):
+        return [0 if hour == 12 else hour], minute
+    if hour >= 13 or hour == 0 or len(m.group(1)) == 2 and hour < 10:
+        return [hour], minute
+    return ([12, 0] if hour == 12 else [hour, hour + 12]), minute
+
+
+async def find_by_time(conn, seller: dict, hint: str | None) -> tuple[dict | None, list[dict]]:
+    """The active sale made at this time of day (§4.4). Returns (the sale, the sales it could be).
+
+    One sale in the very minute wins. Otherwise one sale within TIME_WINDOW_MINUTES wins. When several fit,
+    or none does, no sale is returned: the caller asks which one, or says there is none. It never falls back
+    to "the last sale". Today is looked at first, then yesterday."""
+    want = hours_of_hint(hint)
+    if want is None:
+        return None, []
+    hours, minute = want
+    tz = tz_of(seller)
+    today = local_now(seller).date()
+    start, _ = local_day_bounds(seller, today - timedelta(days=1))
+    rows = await fetchall(conn, """select * from sale_events where seller_id = %s and status = 'active'
+                                   and occurred_at >= %s order by occurred_at""", (seller["id"], start))
+
+    def gap(row: dict) -> int:
+        at = row["occurred_at"].astimezone(tz)
+        mins = at.hour * 60 + at.minute
+        return min(min(abs(mins - (h * 60 + minute)), 1440 - abs(mins - (h * 60 + minute))) for h in hours)
+
+    for day in (today, today - timedelta(days=1)):
+        that_day = [r for r in rows if r["occurred_at"].astimezone(tz).date() == day]
+        for limit in (0, TIME_WINDOW_MINUTES):
+            fit = [r for r in that_day if gap(r) <= limit]
+            if len(fit) == 1:
+                return fit[0], fit
+            if fit:
+                return None, fit
+    return None, []
 
 
 async def _revise(conn, event_id, before: dict, cause_msg) -> dict:

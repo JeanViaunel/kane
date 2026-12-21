@@ -48,7 +48,7 @@ LOW = 0.60       # below this: raw only, ask to rephrase
 SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
-                 "language": 1, "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25,
+                 "language": 1, "dola_check": 72, "voice_confirm": 2, "delete_confirm": 0.25, "sale_pick": 1,
                  "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
                  **tools_flow.PENDING_KINDS}
 
@@ -836,6 +836,11 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
         if m:
             await _answer_credit_amount(turn, float(m.group(1).replace(",", ".")), m.group(2).strip() or None)
             return
+    # "Which sale?" is answered with its number ("1" and "2" would otherwise read as yes and no).
+    pick = _pick_number(turn, text)
+    if pick:
+        await _answer_sale_pick(turn, pick)
+        return
     # Answers to the seller tools' follow-up questions (conversion, supplier, sòl setup, loan page).
     if p and p["kind"] in tools_flow.PENDING_KINDS and await tools_flow.handle_pending(turn):
         return
@@ -881,6 +886,8 @@ def _answers_without_model(turn: Turn, text: str) -> bool:
     p = turn.pending
     kind = p["kind"] if p else None
     if kind == "credit_amount" and _credit_amount_answer(text):
+        return True
+    if _pick_number(turn, text):
         return True
     if not p and _yes(text) and not text.strip().isdigit():
         return True
@@ -1216,14 +1223,64 @@ async def _labeled(turn: Turn, event_ids: list, model_output: dict | None, gold:
 # ---------------------------------------------------------------------------
 # Corrections (§4.4)
 
+MAX_PICK = 5
+
+
 async def _correction(turn: Turn, r: ParseResult) -> None:
     c = r.correction
-    action = "void" if r.type == "void" or (c and c.action == "void") else "edit"
-    target = await ledger.find_target(turn.conn, turn.seller["id"], c.target if c else "last",
-                                      c.target_hint if c else None, c.product_from if c else None)
+    if c and c.target == "by_time":
+        # "Cancel the 3:30 sale": that sale, or a question. Never some other sale.
+        target, could_be = await ledger.find_by_time(turn.conn, turn.seller, c.target_hint)
+        if target is None and could_be:
+            await _ask_which_sale(turn, r, could_be[-MAX_PICK:])
+            return
+        if target is None:
+            await turn.say(C.t("sale_time_none", time=c.target_hint or "?"))
+            return
+    else:
+        target = await ledger.find_target(turn.conn, turn.seller["id"], c.target if c else "last",
+                                          c.target_hint if c else None, c.product_from if c else None)
     if target is None:
         await turn.say(C.t("nothing_to_fix"))
         return
+    await _apply_correction(turn, r, target)
+
+
+async def _ask_which_sale(turn: Turn, r: ParseResult, sales: list[dict]) -> None:
+    tz = ledger.tz_of(turn.seller)
+    lines = []
+    for n, ev in enumerate(sales, 1):
+        at = ev["occurred_at"].astimezone(tz)
+        rb = ledger.make_readback(ev, await ledger.event_items(turn.conn, ev["id"]), turn.seller)
+        lines.append(f"{n}. {at.hour}:{at.minute:02d}  {rb}")
+    await ask(turn, "sale_pick", {"event_ids": [str(ev["id"]) for ev in sales], "result": r.model_dump(mode="json")},
+              C.t("sale_pick", n=len(sales), options="\n".join(lines)))
+
+
+def _pick_number(turn: Turn, text: str) -> int | None:
+    """The number typed in answer to "which sale?", if it is one of the choices."""
+    p = turn.pending
+    if not p or p["kind"] != "sale_pick":
+        return None
+    m = re.fullmatch(r"\s*#?\s*(\d{1,2})\s*[.)]?\s*", text)
+    n = int(m.group(1)) if m else 0
+    return n if 1 <= n <= len((p["payload"] or {}).get("event_ids", [])) else None
+
+
+async def _answer_sale_pick(turn: Turn, n: int) -> None:
+    payload = turn.pending["payload"]
+    await clear_pending(turn)
+    target = await fetchone(turn.conn, "select * from sale_events where id = %s and seller_id = %s and status = 'active'",
+                            (payload["event_ids"][n - 1], turn.seller["id"]))
+    if target is None:
+        await turn.say(C.t("nothing_to_fix"))
+        return
+    await _apply_correction(turn, ParseResult.model_validate(payload["result"]), target)
+
+
+async def _apply_correction(turn: Turn, r: ParseResult, target: dict) -> None:
+    c = r.correction
+    action = "void" if r.type == "void" or (c and c.action == "void") else "edit"
     model_before = await fetchval(turn.conn, """select output from parse_runs where message_id=%s
                                                 order by created_at desc limit 1""", (target["message_id"],))
     if action == "void":

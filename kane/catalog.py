@@ -658,6 +658,18 @@ LOAN = {
                   "The link has expired or the seller closed it. Ask the seller for a new link."),
 }
 
+# Sentences added with the December 2026 review fixes. Like the rest: first drafts for a native speaker to check.
+CATALOG.update({
+    "sale_pick": (
+        "Mwen jwenn {n} vant bò lè sa a:\n{options}\nKilès ladan yo? Reponn ak nimewo li.",
+        "I found {n} sales around that time:\n{options}\nWhich one? Reply with its number.",
+    ),
+    "sale_time_none": (
+        "Mwen pa jwenn vant bò {time}. Mwen pa chanje anyen.",
+        "I couldn't find a sale around {time}. I changed nothing.",
+    ),
+})
+
 # Third entry (French) for the two-language tables above; the French lives in catalog_fr.py.
 WEEKDAY_SHORT = [(*v, fr) for v, fr in zip(WEEKDAY_SHORT, WEEKDAY_SHORT_FR, strict=True)]
 MONTHS = [(*v, fr) for v, fr in zip(MONTHS, MONTHS_FR, strict=True)]

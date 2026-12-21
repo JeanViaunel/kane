@@ -105,6 +105,28 @@ def language_request(text: str) -> str | None:
     return None
 
 
+_CLOCK = re.compile(r"(?<![\d:.,])(\d{1,2})\s*(?:(?::|h|è|e)\s*(\d{2})|(?:h|è|e))(?![\d\w])", re.I)
+_EVENING = re.compile(r"\b(pm|p\.m\.|diswa|aswe|apremidi|apre midi|soir|evening|afternoon|night)\b", re.I)
+_MORNING = re.compile(r"\b(am|a\.m\.|maten|dimaten|matin|morning)\b", re.I)
+
+
+def time_hint(text: str) -> str | None:
+    """The clock time written in a message, as 'H:MM': '3:30', '3è30', '15h', '10:10'. The minutes are kept.
+    A bare number is not a time ('anile 2 diri'). With 'diswa' or 'pm' the hour is turned to 24-hour time;
+    without, '3:30' stays as written and the ledger looks at both 3:30 and 15:30."""
+    m = _CLOCK.search(text)
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    if hour < 12 and _EVENING.search(text):
+        hour += 12
+    elif _MORNING.search(text):
+        return f"{0 if hour == 12 else hour:02d}:{minute:02d}"       # two digits: said to be the morning
+    return f"{hour}:{minute:02d}"
+
+
 _RATE = re.compile(r"^(?:ki |konbyen |what is |what'?s |what s |the |le |quel est le )*(?:to|taux|to a|taux a|rate|the rate)(?: (?:a|la) ye)?(?: jodi a| today)? ?[?]?$"
                    r"|\b(?:to|taux)(?: \w+)? (?:du jour|dujou|di jou|jou a|jounen an|jodi a|dola|dolar|chanj|echanj|de change|d echange|brh)\b"
                    r"|\b(?:exchange|dollar|usd) rate\b|\brate (?:of the day|for today)\b"
@@ -131,7 +153,7 @@ class RulesParser:
              or self._settings(raw_norm, d)
              or tools_parser.detect(raw_norm, d, self._sale)
              or self._question(raw_norm, d)
-             or self._void(raw_norm, d)
+             or self._void(raw_norm, d, text)
              or self._correction(raw_norm, d)
              or self._payment(raw_norm, d)
              or self._credit_sale(raw_norm, d)
@@ -241,14 +263,13 @@ class RulesParser:
             return None
         return ParseResult(type="question", confidence=0.9 if q.intent != "unknown" else 0.6, question=q)
 
-    def _void(self, n: str, d: str) -> ParseResult | None:
+    def _void(self, n: str, d: str, raw: str = "") -> ParseResult | None:
         if not re.search(r"\b(anile|anule|cancel|annule|retire|efase|delete|remove)\b", n):
             return None
         if re.search(r"\b(tout|everything|all)\b", n):
             return None
-        m = re.search(r"\b(\d{1,2})(?::|h|e)?(\d{2})?\b", d)
-        if m and re.search(r"\b(vant|sale)\b", n):
-            hint = f"{m.group(1)}:{m.group(2) or '00'}"
+        hint = time_hint(raw)
+        if hint and re.search(r"\b(vant|sale|vente)\b", n):
             return ParseResult(type="void", confidence=0.85, correction=Correction(action="void", target="by_time", target_hint=hint))
         words = [w for w in d.split() if w not in FILLER and w not in ("anile", "anule", "cancel", "annule", "retire", "efase",
                                                                       "delete", "remove", "denye", "last", "one", "vant", "sale", "an", "lan", "dernier")]
