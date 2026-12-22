@@ -11,7 +11,9 @@ Every message goes through three steps, so that what the seller said is never lo
                 2. signup steps for new sellers (§4.1)
                 3. a pending yes/no or follow-up question, if one is open (one per seller; a new one replaces it)
                 4. fixed commands (STOP, START, help, export, delete) without calling the model
-                5. the parser's result (Claude Haiku, escalation, rules fallback), then the handler for its type
+                5. the parser's result (Claude Haiku, escalation, rules fallback), then the handler for its type.
+                   A note with several entries, and any voice note that records something, is first read back
+                   by meaning and saved on a typed yes (review.py).
               Replies are queued in this transaction and sent after commit.
 
 If the work fails, its transaction rolls back, the stored message is marked 'parse_pending', the seller gets the
@@ -651,6 +653,25 @@ def _resume(turn: Turn) -> dict | None:
     return {"kind": p["kind"], "payload": {k: v for k, v in (p["payload"] or {}).items() if k != "_next"}}
 
 
+def _answers_open_question(turn: Turn, text: str, r: ParseResult | None) -> bool:
+    """True when the words answer the question that is open: "100 goud" to "how much is it?", "40" to "how many
+    mamit in a sack?". Such a note is read back as heard and goes to its question on a typed yes. A note that
+    reports goods, or several things, is never an answer: it is said back by its meaning like any other."""
+    resume = _resume(turn)
+    if not resume or r is not None and r.type == "multi":
+        return False
+    shown, turn.pending = turn.pending, resume
+    try:
+        if _answers_without_model(turn, text):
+            return True
+    finally:
+        turn.pending = shown
+    if resume["kind"] in tools_flow.PENDING_KINDS:
+        found = entries_of(r) if r is not None else []
+        return all(e.sale is not None and not e.sale.items for e in found)       # a bare amount, or no entry at all
+    return False
+
+
 async def _confirm_heard(turn: Turn, text: str, r: ParseResult | None) -> None:
     """A voice note that would record something: say what was understood and wait for a typed yes. Nothing a
     voice note says is saved before that: speech recognition for Kreyòl is the least proven part.
@@ -660,7 +681,7 @@ async def _confirm_heard(turn: Turn, text: str, r: ParseResult | None) -> None:
     - A reading too unsure to state is not dressed up as one: she sees what was heard and is asked to say it again.
     - Everything else (an answer to an open question, a correction, a command) is read back as heard: the words
       are short and they are the meaning."""
-    answers = r is not None and r.type == "prompt_answer"
+    answers = r is not None and r.type == "prompt_answer" or _answers_open_question(turn, text, r)
     if r is not None and not answers and entries_of(r):
         if r.confidence < LOW:
             await turn.say(C.t("voice_heard", transcript=text) + "\n" + C.t("rephrase"))

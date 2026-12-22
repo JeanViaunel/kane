@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 
 from . import catalog as C
-from . import ledger, rates, report, stock, suppliers, tools_flow
+from . import ledger, notes, rates, report, stock, suppliers, tools_flow
 from .db import fetchval
 from .normalize import norm_word, resolve_currency, to_htg
 from .rules_parser import _prep
@@ -405,19 +405,28 @@ async def _reread(turn, text: str) -> list[Entry]:
     from dataclasses import replace
     quick = cv.RulesParser(turn.lex).parse(text)
     found = entries_of(quick)
-    if found and quick.confidence >= cv.HIGH and not any(e.kind == "unclear" for e in found):
-        return found
+    readable = bool(found) and not any(e.kind == "unclear" for e in found)
     parser = await cv._parser(turn)
-    if isinstance(parser, cv.RulesOnlyParser):
-        return found if quick.confidence >= cv.LOW and not any(e.kind == "unclear" for e in found) else []
-    ctx = replace(await cv._context(turn), pending_kind=None, pending_question=None)
-    outcome = await parser.parse(text, ctx)
-    await cv._log_runs(turn, outcome)
-    r = outcome.result
-    if r is None or r.confidence < cv.LOW:
+    if not (readable and quick.confidence >= cv.HIGH) and not isinstance(parser, cv.RulesOnlyParser):
+        ctx = replace(await cv._context(turn), pending_kind=None, pending_question=None)
+        outcome = await parser.parse(text, ctx)
+        await cv._log_runs(turn, outcome)
+        r = outcome.result
+        found = entries_of(r) if r is not None and r.confidence >= cv.LOW else []
+        return [] if any(e.kind == "unclear" for e in found) else found
+    if not readable or quick.confidence < cv.LOW:
         return []
-    found = entries_of(r)
-    return [] if any(e.kind == "unclear" for e in found) else found
+    for e in found:                          # the rules match names without accents: put back what she wrote
+        e.source_text = e.source_text or text
+        if e.sale and e.sale.customer_raw:
+            e.sale.customer_raw = notes._as_said([text], e.sale.customer_raw)
+        if e.debt_payment:
+            e.debt_payment.customer_raw = notes._as_said([text], e.debt_payment.customer_raw)
+        if e.supplier:
+            e.supplier.supplier_raw = notes._as_said([text], e.supplier.supplier_raw)
+        if e.purchase and e.purchase.supplier_raw:
+            e.purchase.supplier_raw = notes._as_said([text], e.purchase.supplier_raw)
+    return found
 
 
 # ---------------------------------------------------------------------------

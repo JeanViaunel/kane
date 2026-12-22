@@ -371,6 +371,8 @@ class RulesParser:
         toks = d.split()
         if not has_marker or not toks or _is_num(toks[0]) and "pri" not in toks:
             return None
+        if re.match(r"(?:m|mwen|i|nou|we) (?:te |fin |fek |sot )?(?:vann|vand|sold)\b", d):
+            return None                                     # 'm vann 3 mamit diri 150 goud chak' is a sale, not a new price
         m = re.search(r"(?:pri |price of |prix )?([a-z][a-z ]*?) (?:a |la |an |is |se |koute |costs? )*(\d+(?:\.\d+)?)(?: (goud|g|dola|\$|us|usd|htg))?", d)
         if not m:
             return None
@@ -392,7 +394,12 @@ class RulesParser:
         return w, self.known.get(w), 1
 
     def _sale(self, d: str) -> ParseResult | None:
-        segments = [seg.strip() for seg in re.split(r"\bzzsep\b| epi ", d) if seg.strip()]
+        segments: list[str] = []
+        for seg in (seg.strip() for seg in re.split(r"\bzzsep\b| epi ", d)):
+            if seg and segments and _only_each_price(seg):
+                segments[-1] += " " + seg               # '3 mamit diri, 150 goud chak': the price belongs to the line before
+            elif seg:
+                segments.append(seg)
         parsed = [self._segment(seg) for seg in segments]
         parsed = [p for p in parsed if p]
         if not parsed:
@@ -406,6 +413,11 @@ class RulesParser:
             merged.total_amount = amounts[-1] if len(amounts) == 1 else (sum(amounts) if amounts else None)
             merged.currency_raw = next((s.currency_raw for s, _ in parsed if s.currency_raw), None)
             merged.time_hint = next((s.time_hint for s, _ in parsed if s.time_hint), None)
+            its = merged.items
+            if len(its) > 1 and its[-1].unit_price is not None and merged.total_amount is None and total_before_each(its, []):
+                for it in its[:-1]:                         # '2 diri, 3 lwil, 50 goud chak': 50 for each of them all
+                    it.unit_price = its[-1].unit_price
+                    it.line_amount = round(it.quantity * it.unit_price, 2)
             sales = [merged]
         conf = min(c for _, c in parsed)
         if not any(s.items or s.total_amount for s in sales):
@@ -546,9 +558,10 @@ class RulesParser:
                 k += 1
             elif kind == "pou":
                 # 'X diri pou 60': line amount; a bundle when the quantity is more than 1
-                if each_next and items and nxt and nxt[0] == "num" and items[-1].unit_price is None \
-                        and items[-1].line_amount is None:
-                    items[-1].unit_price = nxt[1]       # 'chak mamit pou 150'
+                after_amount = next((t for t in toks[k + 2:] if t[0] != "cur"), None)
+                if (each_next or after_amount and after_amount[0] == "each") and items and nxt and nxt[0] == "num" \
+                        and items[-1].unit_price is None and items[-1].line_amount is None:
+                    items[-1].unit_price = nxt[1]       # 'chak mamit pou 150', '3 mamit diri pou 150 goud chak'
                     each_next = False
                     k += 2
                 elif items and nxt and nxt[0] == "num" and items[-1].line_amount is None:
@@ -567,6 +580,9 @@ class RulesParser:
                 k += 1
         if qty is not None:
             trailing.append(qty)
+        if len(items) > 1 and items[-1].unit_price is not None and total_before_each(items, trailing):
+            for it in items[:-1]:                           # '2 diri, 3 lwil, 50 goud chak': 50 for each of them all
+                it.unit_price = items[-1].unit_price
         for it in items:                                # quantity x the price of one: worked out here, once
             if it.unit_price is not None and it.line_amount is None:
                 it.line_amount = round(it.quantity * it.unit_price, 2)
@@ -586,6 +602,20 @@ class RulesParser:
         elif total is None and not all(it.line_amount for it in items):
             conf = min(conf, 0.85)
         return Sale(items=items, total_amount=total, currency_raw=currency, time_hint=time_hint), conf
+
+
+def total_before_each(items: list[Item], trailing: list[float]) -> bool:
+    """True when the one "each" price said last is the only amount in the line, so it prices every item before it."""
+    return not trailing and all(it.unit_price is None and it.line_amount is None for it in items[:-1])
+
+
+def _only_each_price(seg: str) -> bool:
+    """'150 goud chak', 'chak mamit pou 150 goud': one amount said as the price of one unit, and nothing else."""
+    words = seg.split()
+    if not any(w in EACH for w in words) or sum(_is_num(w) for w in words) != 1:
+        return False
+    return all(_is_num(w) or w in EACH or w in EACH_TAIL or w in CURRENCY_TOKENS or w in UNIT_WORDS
+               or w in ("pou", "for", "se", "is", "ayisyen", "ameriken") for w in words)
 
 
 def text_original_case(s: str) -> str:

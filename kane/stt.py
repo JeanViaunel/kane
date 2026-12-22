@@ -3,10 +3,11 @@
 OPENAI_API_KEY turns on Kreyòl, French and English (tested on real Kreyòl notes, Dec 21, 2026). OpenAI refuses the
 language code 'ht', so Kreyòl is asked for in the prompt. It goes before the two services below.
 
-With no key at all, a voice note gets the fixed "please type it" reply. With AssemblyAI, the note is
-transcribed and read back to the seller ("I heard: ... Is that right?") before anything is stored,
-because Kreyòl speech recognition is the least proven part of the stack. Check Kreyòl support and
-accuracy with real voice notes before turning this on (see the setup guide).
+With no key at all, a voice note gets the fixed "please type it" reply. Otherwise the note is transcribed
+and read back to the seller before anything is stored, because Kreyòl speech recognition is the least proven
+part of the stack. A note that records something is read back by meaning, one line per entry (kane/review.py);
+a command, a question or an answer to Kanè's own question is read back as heard ("I heard: ... Is that right?").
+Check Kreyòl support and accuracy with real voice notes before turning this on (see the setup guide).
 
 DEEPSEEK_VOICE=true uses DeepSeek instead, for ENGLISH voice notes only: Kreyòl isn't one of its languages,
 and it turned real Kreyòl notes into Indonesian and French nonsense (tested Dec 18, 2026).

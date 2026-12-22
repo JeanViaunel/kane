@@ -250,7 +250,7 @@ def _amounts(part: _Part) -> tuple[float | None, bool, bool]:
     return (totals[0] if totals else None), False, True
 
 
-def _entry(kind: str, name: str | None, group: list[str], rules) -> Entry:
+def _entry(kind: str, name: str | None, group: list[str], rules) -> Entry | list[Entry]:
     source = ", ".join(group)
     if kind in ("V", "Y", "D"):
         # One clause the rules already read whole; what follows it can only add how it was paid.
@@ -259,7 +259,15 @@ def _entry(kind: str, name: str | None, group: list[str], rules) -> Entry:
         found = entries_of(r)
         rest = " ".join(_d(c) for c in group[1:])
         if len(found) != 1 or re.search(r"\d", rest):
-            return Entry(kind="unclear", source_text=source)
+            # "M vann 3 mamit diri, 150 goud chak": what follows carries the price, so the sale is read whole.
+            whole = entries_of(rules.parse_one(source)) if kind == "V" and len(group) > 1 else []
+            if not whole or any(w.kind not in ("sale", "debt", "return") for w in whole):
+                return Entry(kind="unclear", source_text=source)
+            if len(whole) > 1:                              # "M vann 2 diri 60, 3 lwil 120": two sales, said in one breath
+                for w in whole:
+                    w.source_text = source
+                return whole
+            found, rest = whole, ""
         e = found[0]
         e.source_text = source
         if e.sale and CREDIT.search(rest) and not CASH.search(rest):
@@ -312,5 +320,8 @@ def split(text: str, rules) -> ParseResult | None:
             groups.append(("V", None, [clause]))
         elif groups and i > first:
             groups[-1][2].append(clause)
-    entries = [_entry(kind, name, group, rules) for kind, name, group in groups]
+    entries: list[Entry] = []
+    for kind, name, group in groups:
+        found = _entry(kind, name, group, rules)
+        entries.extend(found if isinstance(found, list) else [found])
     return ParseResult(type="multi", confidence=0.9, entries=entries)
