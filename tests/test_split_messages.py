@@ -137,3 +137,11 @@ def test_100k_haitian_dollars_owner_message():
     assert currency_of("$ ht") == "HTD" and resolve_currency("$ ht", "HTG", None) == ("HTD", False)
     amount, cur, credit = price_answer(_d("$100k ht"))
     assert amount == 100000 and currency_of(cur) == "HTD" and not credit
+
+
+@pytest.mark.parametrize("text,want", [("Mw t achete yon kes let nan menl", True), ("m achte 1 kès lèt nan men l.", True),
+                                       ("I bought rice from him", True), ("m achte 1 sak diri nan men Jo", False),
+                                       ("m achte 1 sak diri", False)])
+def test_says_from_them(text, want):
+    from kane.tools_parser import says_from_them
+    assert says_from_them(text) is want

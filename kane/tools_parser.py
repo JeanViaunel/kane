@@ -180,6 +180,13 @@ def _cur_words(sign: str | None, word: str | None) -> str | None:
     return " ".join(parts) or None
 
 
+def says_from_them(text: str) -> bool:
+    """'m achte 1 kès lèt nan men l', '... nan menl.': bought from him/her, named only by the pronoun."""
+    from .rules_parser import _prep
+    d = " ".join(w for w in _prep(text).split() if w != "zzsep")
+    return bool(re.search(FROM_PRONOUN, d.strip(" .!?")))
+
+
 def is_pronoun_supplier(raw: str | None) -> bool:
     """'li', 'l', 'him', 'menl': the purchase names its supplier only as 'him/her'."""
     return bool(raw) and raw.strip().lower() in {"li", "l", "menl", "men l", "men li", "him", "her", "them", "lui", "elle"}

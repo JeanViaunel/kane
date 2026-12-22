@@ -21,7 +21,8 @@ from .questions import range_bounds, range_name
 from .report import day_label
 from .rules_parser import _prep
 from .schema import ParseResult, Question
-from .tools_parser import (_CREDIT_ONLY, DAY_PHRASE, FREQ_WORDS, day_answer, is_pronoun_supplier, price_answer)
+from .tools_parser import (_CREDIT_ONLY, DAY_PHRASE, FREQ_WORDS, PRONOUN_SUPPLIER, day_answer, is_pronoun_supplier,
+                           price_answer, says_from_them)
 
 LOAN_DAYS = 30
 INTENTS = {"profit", "who_i_owe", "supplier_balance", "cost_lookup"}
@@ -168,6 +169,8 @@ async def handle_purchase(turn, r: ParseResult) -> None:
     said = currency_in_text(turn.text or "")
     if said and (p.total_amount is not None or any(it.line_amount for it in p.items)):
         p = p.model_copy(update={"currency_raw": said})
+    if p.supplier_raw is None and says_from_them(turn.text or ""):
+        p = p.model_copy(update={"supplier_raw": PRONOUN_SUPPLIER})   # the model sometimes drops 'nan men l'
     pronoun = is_pronoun_supplier(p.supplier_raw)
     similar = None
     if pronoun:
