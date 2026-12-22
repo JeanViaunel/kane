@@ -99,6 +99,7 @@ What goes where:
 | A voice note that records something | Reads it back by meaning, saves on a typed WI |
 | A voice note that is a command or a question (cancel, settings, "how much today?") | Reads the heard words back ("Mwen tande: ..."), as before |
 | A voice note that answers Kanè's open question | Reads the heard words back, as before |
+| A voice note while the model is not answering (the backup rules reader took over) | Reads the heard words back and reads the note again on a typed WI; a long one (over 25 words) gets "send each sale, purchase or debt on its own" |
 
 A day the customer promised to pay ("l ap peye jedi") is turned into a real date in the seller's time zone
 (`ledger.due_date_from_hint`: a weekday means the next such day, never today) and stored on the debt

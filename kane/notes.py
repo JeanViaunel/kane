@@ -112,7 +112,7 @@ def clauses(text: str, known: dict) -> list[str]:
         part = part.strip()
         if not part:
             continue
-        pieces = re.split(r"\s+(?:epi|e|et|and)\s+(?=\S)", part)
+        pieces = re.split(r"\s+(?:epi|e|et|and|apre sa|answit|after that|then)\s+(?=\S)", part)
         current = pieces[0]
         for piece in pieces[1:]:
             if head(_strip_lead(piece), known):
@@ -179,6 +179,7 @@ def _take_goods(d: str, part: _Part, rules, first: bool) -> None:
     that starts with a quantity ("2 galon lwil 1200"): "se yon diri peyi" describes, it adds nothing to count."""
     if not re.search(r"\d", d):
         return
+    d = re.sub(r"(?:\$ )?(\d+(?:\.\d+)?) (?:ht|htd)\b", r"\1 dola ayisyen", d)      # "$100k ht": Haitian dollars, said outright
     if m := EACH_PRICE.search(d):
         value = float(m.group(2) or m.group(5))
         part.currency = part.currency or T._cur_words(m.group(1) or m.group(4), m.group(3) or m.group(6))

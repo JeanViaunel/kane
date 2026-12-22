@@ -190,3 +190,18 @@ def test_two_plain_sales_said_in_one_breath_inside_a_note():
     assert [e.kind for e in r.entries] == ["sale", "sale", "debt"]
     assert [e.sale.total_amount for e in r.entries] == [60, 120, 80]
     assert all(e.source_text for e in r.entries)
+
+
+def test_after_that_starts_a_new_thing_and_a_supplier_payment_is_its_own_entry():
+    r = read("m achte twa mamit diri pou 150 goud epi Tiandre te achte yon kilo vyann a kredi pou 300 goud "
+             "epi m vann de mamit pwa pou 200 goud apre sa m peye Tipye 500 goud")
+    assert [e.kind for e in r.entries] == ["purchase", "debt", "sale", "supplier"]
+    assert [it.product_raw for it in r.entries[2].sale.items] == ["pwa"]
+    assert (r.entries[3].supplier.action, r.entries[3].supplier.supplier_raw, r.entries[3].supplier.amount) == ("payment", "Tipye", 500)
+
+
+def test_thousands_written_with_k_and_haitian_dollars_inside_a_note():
+    r = read("Mw fek achte 50 Sak diri pou $100k ht. Jan pran 2 lwil a kredi 80")
+    p = r.entries[0].purchase
+    assert [e.kind for e in r.entries] == ["purchase", "debt"]
+    assert (goods(p), p.total_amount, p.currency_raw) == ([("diri", 50, "sak")], 100000, "dola ayisyen")
