@@ -43,7 +43,7 @@ ITEM_SCHEMA = _obj({
     "product_raw": {"type": "string", "description": "Product word exactly as the seller wrote it."},
     "product_guess": {**S_STR_N, "description": "Canonical name from the known product list, or null."},
     "quantity": {"type": "number", "description": "Greater than 0. 'yon mamit edmi' = 1.5."},
-    "unit": {**S_STR_N, "description": "mamit, ti mamit, lb, sak, galon, boutey, pake, gode, unit, or null."},
+    "unit": {**S_STR_N, "description": "mamit, ti mamit, lb, kilo, sak, galon, boutey, pake, gode, unit, or null."},
     "line_amount": {**S_NUM_N, "description": "Amount the seller said for this item only, or null. Never invent it."},
     "unit_price": {**S_NUM_N, "description": "Price of ONE unit when the seller said 'each' ('chak', 'pyès', 'grenn', "
                                              "'chak mamit 150'): 150. Do not multiply it. Otherwise null."},

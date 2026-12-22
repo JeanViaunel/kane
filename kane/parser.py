@@ -27,11 +27,11 @@ from . import clock, smalltalk
 from .config import get_settings
 from .masking import Mask
 from .rules_parser import RulesParser, _prep
-from .schema import INTENTS, MESSAGE_TYPES, PARSE_SCHEMA, ParseResult
+from .schema import INTENTS, MESSAGE_TYPES, PARSE_SCHEMA, DebtPayment, ParseResult, Purchase, Sale, SupplierAct, settle
 
 log = logging.getLogger("kane.parser")
 
-PROMPT_VERSION = "p8-2026-12-18"
+PROMPT_VERSION = "p9-2026-12-22"
 
 # USD per million tokens (Dec 2026 list prices; Haiku prices are for prompts up to 100K tokens).
 PRICES = {
@@ -151,6 +151,23 @@ Rules:
     supplier_balance ("konbyen m dwe Madan Jak": supplier in customer_raw), cost_lookup ("konbyen m te achte
     diri", "what did I pay for rice": product_raw). Settings: loan_page ("FÈY PRÈ", "paj pou bank lan": a page of
     her records she can show a lender), loan_page_off ("FÈMEN FÈY PRÈ"), void_purchase ("anile dènye acha a").
+25. One message can report several separate things; a long note or a voice note often does: stock bought from two
+    suppliers, sales to two customers, a payment and a sale. When there are two or more and they are not all plain
+    sales, use type "multi" and put each one in "entries", in the order said. Each entry has a kind (sale, return,
+    debt for a credit sale, purchase, debt_payment, supplier), only the object of that kind filled in (the others
+    null), and source_text: the words of the message it comes from. Never merge two things into one entry and never
+    leave one out. Several plain sales stay type "sale" (rule 9). What she says later about a thing ("m achte l
+    pou 150 goud", "nan men Joseph", "li poko peye m") belongs to that thing's entry; it is not a new entry.
+    If a part clearly reports something but you cannot read it, add an entry with kind "unclear" and its
+    source_text. Do not guess it and do not drop it.
+26. A price said for ONE unit ("chak mamit 150", "150 goud chak", "25 goud pyès la") goes in unit_price of that
+    item. Leave line_amount and total_amount null unless she also said them, and never multiply. Set each_or_total
+    true only when her own words point both ways for a quantity above 1 (she said the same amount once as the
+    price of it all and once as the price of each): then put that amount in total_amount and leave unit_price null.
+27. In a note, "X achte ..." or "X pran ..." with another person as subject is a sale to X. With "a kredi", "X dwe
+    m" or "l ap peye pita" it is a credit sale: on_credit true and customer_raw X. When she says when the customer
+    will pay ("l ap peye jedi", "fen mwa a"), copy those words to due_hint. A purchase she says she paid ("m peye
+    l kach") has on_credit false. Voice transcripts mishear small words: "nan menm" is usually "nan men m" (from me).
 
 Seeded products (canonical: aliases):
 {lexicon}
@@ -185,6 +202,9 @@ Examples (message -> key fields):
 "konbyen benefis m fe semen sa a" -> question profit, range this_week
 "ki moun m dwe" -> question who_i_owe
 "FEY PRE" -> settings loan_page
+"2 diri 30 chak" -> sale, diri x2 with unit_price 30, line_amount null, total_amount null
+"M achte 3 mamit diri, chak mamit 150 goud. Jan pran yon kilo vyann a kredi pou 200 goud, l ap peye jedi. M achte 5 sak chabon pou 10 mil goud nan men Joseph, m peye l kach." -> multi, three entries: purchase diri x3 unit mamit unit_price 150; debt vyann x1 unit kilo, total_amount 200, on_credit true, customer_raw "Jan", due_hint "jedi"; purchase chabon x5 unit sak, total_amount 10000, supplier_raw "Joseph", on_credit false
+"Jan peye 100, epi Mari pran 2 diri a kredi" -> multi, two entries: debt_payment customer_raw "Jan" amount 100; debt diri x2, on_credit true, customer_raw "Mari"
 """
 
 
@@ -248,6 +268,15 @@ def _numbers_in(text: str) -> set[float]:
 RULE_UNSURE = 0.7       # between "ask to rephrase" (0.6) and "save and reply" (0.85): saved, flagged, read back
 
 
+def _parts(result: ParseResult) -> tuple[list[Sale], list[Purchase], list[DebtPayment], list[SupplierAct]]:
+    """Every sale, purchase, customer payment and supplier entry in a reading: its own and those of its entries."""
+    sales = list(result.sales) + [e.sale for e in result.entries if e.sale]
+    purchases = ([result.purchase] if result.purchase else []) + [e.purchase for e in result.entries if e.purchase]
+    payments = ([result.debt_payment] if result.debt_payment else []) + [e.debt_payment for e in result.entries if e.debt_payment]
+    supplier = ([result.supplier] if result.supplier else []) + [e.supplier for e in result.entries if e.supplier]
+    return sales, purchases, payments, supplier
+
+
 def rule_score(result: ParseResult, text: str) -> float:
     """The part of confidence that does not come from the model (§9.3, review finding 17). The model's own score
     stood alone, so a confidently wrong reading was saved without a question. 1.0 when these checks find nothing:
@@ -261,54 +290,56 @@ def rule_score(result: ParseResult, text: str) -> float:
     if re.search(r"\b(douz|dozen|douzaine)", _prep(text)):
         said |= {12.0, 6.0}
     score = 1.0
-    for s in result.sales:
+    sales, purchases, _, _ = _parts(result)
+    for s in sales:
         lines = [it.line_amount for it in s.items]
         if s.total_amount is not None and lines and all(v is not None for v in lines) and \
                 abs(sum(lines) - s.total_amount) > max(1.0, 0.01 * s.total_amount):
             score = min(score, RULE_UNSURE)
         if any(not any(abs(it.quantity - n) < 0.01 for n in said) for it in s.items):
             score = min(score, RULE_UNSURE)
-    if result.purchase and any(not any(abs(it.quantity - n) < 0.01 for n in said) for it in result.purchase.items):
-        score = min(score, RULE_UNSURE)
+    for pu in purchases:
+        if any(not any(abs(it.quantity - n) < 0.01 for n in said) for it in pu.items):
+            score = min(score, RULE_UNSURE)
     return score
 
 
 def post_validate(result: ParseResult, text: str) -> ParseResult:
-    """Drop any amount the seller did not write; lower confidence when that happens."""
+    """Drop any amount the seller did not write; lower confidence when that happens. The same checks run on the
+    entries of a note with several entries. Per-unit prices are multiplied out last (schema.settle), so the
+    amounts checked here are only the ones the model copied."""
     said = _numbers_in(text)
 
     def ok(v: float | None) -> bool:
         return v is None or any(abs(v - n) < 0.01 for n in said)
 
     dropped = False
-    for s in result.sales:
-        if not ok(s.total_amount):
-            s.total_amount, dropped = None, True
-        for it in s.items:
+    sales, purchases, payments, supplier_acts = _parts(result)
+    for part in [*sales, *purchases]:
+        if not ok(part.total_amount):
+            part.total_amount, dropped = None, True
+        for it in part.items:
             if not ok(it.line_amount):
                 it.line_amount, dropped = None, True
+            if not ok(it.unit_price):
+                it.unit_price, dropped = None, True
+    for pu in purchases:
+        if not ok(pu.paid_now):
+            pu.paid_now, dropped = None, True
     for p in result.price_statement:
         if not ok(p.price):
             dropped = True
     result.price_statement = [p for p in result.price_statement if ok(p.price)]
-    if result.debt_payment and not ok(result.debt_payment.amount):
-        result.debt_payment.amount, dropped = None, True
-    if result.debt_payment and not ok(result.debt_payment.of_total):
-        result.debt_payment.of_total = None
-    if result.purchase:
-        pu = result.purchase
-        if not ok(pu.total_amount):
-            pu.total_amount, dropped = None, True
-        if not ok(pu.paid_now):
-            pu.paid_now, dropped = None, True
-        for it in pu.items:
-            if not ok(it.line_amount):
-                it.line_amount, dropped = None, True
-    if result.supplier:
-        if not ok(result.supplier.amount):
-            result.supplier.amount, dropped = None, True
-        if not ok(result.supplier.of_total):
-            result.supplier.of_total = None
+    for dp in payments:
+        if not ok(dp.amount):
+            dp.amount, dropped = None, True
+        if not ok(dp.of_total):
+            dp.of_total = None
+    for act in supplier_acts:
+        if not ok(act.amount):
+            act.amount, dropped = None, True
+        if not ok(act.of_total):
+            act.of_total = None
     if result.sol:
         so = result.sol
         if not ok(so.amount):
@@ -323,12 +354,20 @@ def post_validate(result: ParseResult, text: str) -> ParseResult:
         result.correction.new_total, dropped = None, True
     if result.type in ("sale", "return", "debt") and not any(s.items or s.total_amount for s in result.sales):
         result.confidence = min(result.confidence, 0.5)
+    if result.type == "multi":
+        # An entry that lost what it needs (no goods and no amount left) is asked about, not saved.
+        for e in result.entries:
+            part = e.sale if e.kind in ("sale", "return", "debt") else e.purchase if e.kind == "purchase" else None
+            if part is not None and not (part.items or part.total_amount is not None):
+                e.kind = "unclear"
+        if not result.entries:
+            result.confidence = min(result.confidence, 0.5)
     if result.question and result.question.intent not in INTENTS:
         result.question.intent = "unknown"
     if dropped:
         result.confidence = min(result.confidence, 0.7)
     result.confidence = min(result.confidence, rule_score(result, text))
-    return result
+    return settle(result)
 
 
 # ---------------------------------------------------------------------------

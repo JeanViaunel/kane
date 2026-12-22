@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -89,6 +89,28 @@ def occurred_at_from_hint(hint: str | None, seller: dict) -> datetime:
         target = now_local.replace(hour=15, minute=0, second=0, microsecond=0)
         return min(target, now_local).astimezone(ZoneInfo("UTC"))
     return clock.now()
+
+
+def due_date_from_hint(hint: str | None, seller: dict) -> date | None:
+    """The day a customer said they will pay ("jedi", "jedi k ap vini an", "demen", "fen mwa a"), as a date in the
+    seller's own time. A weekday is the next such day, never today. None when the words name no day."""
+    h = norm_word(hint or "")
+    if not h:
+        return None
+    today = local_now(seller).date()
+    if re.search(r"\b(apre demen|apres demain|day after tomorrow)\b", h):
+        return today + timedelta(days=2)
+    if re.search(r"\b(demen|tomorrow|demain)\b", h):
+        return today + timedelta(days=1)
+    day = next((WEEKDAYS[w] for w in h.replace("-", " ").split() if w in WEEKDAYS), None)
+    if day is not None:
+        return today + timedelta(days=(day - today.weekday() - 1) % 7 + 1)
+    if re.search(r"\b(semen pwochen|semen k ap vini|next week|semaine prochaine)\b", h):
+        return today + timedelta(days=7)
+    if re.search(r"\b(fen mwa|end of (the )?month|fin du mois)\b", h):
+        first_of_next = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+        return first_of_next - timedelta(days=1)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +658,11 @@ async def record_credit(conn, seller: dict, rec: Recorded, customer: dict, msg_i
     amt = _f(rec.event["total_amount"])
     rec.debt_entry_id = await add_debt(conn, seller["id"], customer["id"], "credit_sale", amt, msg_id, rec.event["id"])
     rec.customer = customer
+
+
+async def set_due(conn, debt_entry_id, due: date) -> None:
+    """The day the customer said they will pay this credit sale."""
+    await conn.execute("update debt_entries set due_on = %s where id = %s", (due, debt_entry_id))
 
 
 async def set_credit_amount(conn, seller: dict, event_id, amount_htg: float, cause_msg) -> None:

@@ -31,7 +31,7 @@ from datetime import time, timedelta
 from typing import Any
 
 from . import catalog as C
-from . import access, channels, clock, ledger, questions, rates, report, smalltalk, smscode, stt, tools_flow, whatsapp
+from . import access, channels, clock, ledger, questions, rates, report, review, smalltalk, smscode, stt, tools_flow, whatsapp
 from .config import get_settings
 from .db import advisory_key, fetchall, fetchone, fetchval, transaction
 from .masking import Mask
@@ -40,7 +40,7 @@ from .normalize import currency_answer, UNIT_WORDS, money, norm_word, parse_cloc
 from .outbound import Outbox
 from .parser import ParseContext, ParseOutcome, RulesOnlyParser, RunInfo, get_parser
 from .rules_parser import NO, SKIP, YES, RulesParser, _prep, language_request
-from .schema import PromptAnswer, Item, ParseResult, Question, Sale
+from .schema import PromptAnswer, Item, ParseResult, Question, Sale, entries_of
 
 log = logging.getLogger("kane.conversation")
 
@@ -49,7 +49,7 @@ LOW = 0.60       # below this: raw only, ask to rephrase
 SUMMARY_MIN = time(6, 30)
 SUMMARY_MAX = time(21, 30)
 PENDING_HOURS = {"clarify": 24, "amount_only": 12, "credit_who": 24, "credit_amount": 24, "customer_match": 24,
-                 "language": 1, "dola_check": 24, "voice_confirm": 2, "delete_confirm": 0.25, "sale_pick": 1,
+                 "language": 1, "dola_check": 24, "voice_confirm": 2, "note_review": 2, "delete_confirm": 0.25, "sale_pick": 1,
                  "payment_match": 24, "supplier_match": 24, "supplier_same": 24,
                  "signup_profile": 24 * 14, "signup_currency": 24 * 14, "signup_time": 24 * 14, "signup_consent": 24 * 14,
                  **tools_flow.PENDING_KINDS}
@@ -85,6 +85,14 @@ class Received:
 
 
 @dataclass
+class Batch:
+    """Several entries being saved from one note (review.py). While it is open, what the handlers say is collected
+    into one reply, and the questions they would open are kept back: one is asked afterwards, the rest wait in line."""
+    lines: list[str] = field(default_factory=list)
+    questions: list[dict] = field(default_factory=list)       # {"kind", "payload"} with the question under "q"
+
+
+@dataclass
 class Turn:
     conn: Any
     seller: dict
@@ -95,8 +103,13 @@ class Turn:
     pending: dict | None = None
     seq: int | None = None                   # the message's place in the log: history is what came before it
     pre: Prefetched | None = None
+    batch: Batch | None = None
+    queue: list[dict] = field(default_factory=list)          # questions waiting behind the open one (see set_pending)
 
     async def say(self, text: str) -> None:
+        if self.batch is not None:
+            self.batch.lines.append(text)
+            return
         await self.box.queue(self.conn, self.seller, text)
 
 
@@ -216,6 +229,7 @@ async def _work(rec: Received, pre: Prefetched | None) -> None:
             await _paused(turn)
         else:
             await _route(turn, inb)
+            await _ask_next(turn)
         if turn.pre and turn.pre.outcome and not turn.pre.used:      # fetched but not used: its cost still counts
             await _log_runs(turn, ParseOutcome(None, turn.pre.outcome.runs))
         await conn.execute("update messages set status = null where id = %s and status = 'received'", (rec.msg_id,))
@@ -267,6 +281,8 @@ async def _prefetch(rec: Received) -> Prefetched | None:
         turn.lex = await ledger.load_lexicon(conn, seller["id"])
         turn.pending = p = await get_pending(conn, seller["id"])
         kind = p["kind"] if p else None
+        if inb.kind != "audio" and kind == review.KIND and review.settles(turn, turn.text):
+            return None                      # yes, no, a line number, an amount: read without the model
         if inb.kind == "audio":
             if not stt.enabled() or not inb.media_id:
                 return None
@@ -378,7 +394,7 @@ async def _retry_one(message_id, seller_id) -> int:
             C.use(seller["language"])
             turn = Turn(conn, seller, message_id, (msg["transcript"] or msg["body"] or "").strip(), box, seq=msg["seq"])
             turn.lex = await ledger.load_lexicon(conn, seller["id"])
-            turn.pending = await get_pending(conn, seller["id"])
+            await _load_pending(turn)
             await conn.execute("update messages set status = null where id = %s", (message_id,))
             if counted["attempts"] > MAX_ATTEMPTS:
                 await conn.execute("update messages set status = 'parse_failed' where id = %s", (message_id,))
@@ -392,6 +408,7 @@ async def _retry_one(message_id, seller_id) -> int:
                 await turn.say(C.t("photo"))
             elif not (seller["status"] == "pending" and await _signup(turn)):
                 await _process_text(turn, retry=True)
+            await _ask_next(turn)
     await box.flush()
     return 1
 
@@ -419,7 +436,7 @@ PAUSE_ALLOWED = {"stop", "start", "export", "delete_all"}
 async def _allowed_while_paused(turn: Turn) -> bool:
     """A paused seller can still stop messages, get their data or delete it."""
     if turn.pending is None:
-        turn.pending = await get_pending(turn.conn, turn.seller["id"])
+        await _load_pending(turn)
     if turn.pending and turn.pending["kind"] == "delete_confirm":
         return True
     r = RulesParser({}).parse(turn.text)
@@ -468,10 +485,24 @@ async def get_pending(conn, seller_id) -> dict | None:
                           (seller_id, clock.now()))
 
 
+async def _load_pending(turn: Turn) -> None:
+    """The open question, and the questions waiting behind it."""
+    turn.pending = await get_pending(turn.conn, turn.seller["id"])
+    turn.queue = list((turn.pending["payload"] or {}).get("_next") or []) if turn.pending else []
+
+
 async def set_pending(turn: Turn, kind: str, payload: dict, question: str | None = None) -> None:
+    """Open a question. One is open per seller. Questions that wait behind it (asked while several entries of one
+    note were saved) travel inside it under "_next", so they are not lost when it is asked again or answered."""
     payload = dict(payload)
     if question:
         payload["q"] = question
+    if turn.batch is not None:               # saving several entries: kept back, see Batch
+        turn.batch.questions.append({"kind": kind, "payload": payload})
+        turn.pending = {"kind": kind, "payload": payload}
+        return
+    if turn.queue and "_next" not in payload:
+        payload["_next"] = turn.queue
     hours = PENDING_HOURS.get(kind, 24)
     await turn.conn.execute("""
         insert into pending_prompts (seller_id, kind, payload, expires_at, created_at) values (%s,%s,%s,%s,%s)
@@ -483,13 +514,26 @@ async def set_pending(turn: Turn, kind: str, payload: dict, question: str | None
 
 
 async def clear_pending(turn: Turn) -> None:
-    await turn.conn.execute("delete from pending_prompts where seller_id=%s", (turn.seller["id"],))
+    if turn.batch is None:
+        await turn.conn.execute("delete from pending_prompts where seller_id=%s", (turn.seller["id"],))
     turn.pending = None
 
 
 async def ask(turn: Turn, kind: str, payload: dict, text: str) -> None:
     await set_pending(turn, kind, payload, text)
-    await turn.say(text)
+    if turn.batch is None:                   # while a batch is open the question waits its turn; it is said then
+        await turn.say(text)
+
+
+async def _ask_next(turn: Turn) -> None:
+    """The open question was answered or set aside: ask the next one that was waiting, if any."""
+    if turn.pending is not None or not turn.queue or turn.batch is not None:
+        return
+    nxt, turn.queue = turn.queue[0], turn.queue[1:]
+    payload = {k: v for k, v in (nxt.get("payload") or {}).items() if k != "_next"}
+    await set_pending(turn, nxt["kind"], payload)
+    if payload.get("q"):
+        await turn.say(payload["q"])
 
 
 async def _reload_seller(turn: Turn) -> None:
@@ -530,7 +574,7 @@ def _no(text: str) -> bool:
 
 async def _route(turn: Turn, inb: whatsapp.Inbound) -> None:
     turn.lex = await ledger.load_lexicon(turn.conn, turn.seller["id"])
-    turn.pending = await get_pending(turn.conn, turn.seller["id"])
+    await _load_pending(turn)
     if inb.kind == "image":
         await turn.say(C.t("photo"))
         return
@@ -581,30 +625,70 @@ async def _voice(turn: Turn, inb: whatsapp.Inbound) -> None:
     transcript, conf = result
     await turn.conn.execute("update messages set transcript=%s, stt_confidence=%s where id=%s",
                             (transcript, conf, turn.msg_id))
-    await _read_back(turn, transcript)
+    if _typed_only(turn, transcript):
+        await turn.say(C.t("voice_type_yes"))
+        return
+    heard = await _parse(turn, transcript)
+    await _log_runs(turn, heard)
+    await _confirm_heard(turn, transcript, heard.result)
+
+
+def _typed_only(turn: Turn, text: str) -> bool:
+    """A spoken yes, no or line number to a read-back is not taken: a noisy clip can come out as "wi"."""
+    p = turn.pending
+    return bool(p) and p["kind"] in ("voice_confirm", review.KIND) and (
+        _yes(text) or _no(text) or _short(text).isdigit())
+
+
+def _resume(turn: Turn) -> dict | None:
+    """The question that was open when a voice note came in. It is kept inside the read-back and put back when
+    the seller answers it. A read-back that was itself open is not kept: the new note takes its place."""
+    p = turn.pending
+    if not p:
+        return None
+    if p["kind"] == "voice_confirm" or p["kind"] == review.KIND and not (p["payload"] or {}).get("ask"):
+        return (p["payload"] or {}).get("resume")
+    return {"kind": p["kind"], "payload": {k: v for k, v in (p["payload"] or {}).items() if k != "_next"}}
+
+
+async def _confirm_heard(turn: Turn, text: str, r: ParseResult | None) -> None:
+    """A voice note that would record something: say what was understood and wait for a typed yes. Nothing a
+    voice note says is saved before that: speech recognition for Kreyòl is the least proven part.
+
+    - What Kanè read as entries (sales, purchases, payments) is read back by its meaning, one line per entry, and
+      a part that is unclear gets one question about that part (review.py). The words are not repeated.
+    - A reading too unsure to state is not dressed up as one: she sees what was heard and is asked to say it again.
+    - Everything else (an answer to an open question, a correction, a command) is read back as heard: the words
+      are short and they are the meaning."""
+    answers = r is not None and r.type == "prompt_answer"
+    if r is not None and not answers and entries_of(r):
+        if r.confidence < LOW:
+            await turn.say(C.t("voice_heard", transcript=text) + "\n" + C.t("rephrase"))
+            return
+        await review.start(turn, r, heard=text)
+        return
+    await _read_back(turn, text, None if answers else r)
 
 
 async def _read_back(turn: Turn, text: str, parsed: ParseResult | None = None) -> None:
-    """Show what was heard and wait for a typed yes. Nothing a voice note says is saved before that: speech
-    recognition for Kreyòl is the least proven part, and a noisy clip can come out as "wi" or as another amount.
+    """Show the words that were heard and wait for a typed yes: for an answer to an open question, a correction
+    or a command by voice, and when no reading could be made (the model is down).
 
     - A spoken yes or no to a read-back is not taken: the seller types it.
     - A spoken answer to an open question (an amount, a name, a yes) is read back like anything else. The question
       is kept inside the read-back and put back when the seller answers, so a typed yes then counts as if she had
       typed what was heard, and a no asks the question again.
-    - `parsed` is what the words were read as (a sale, a payment): on yes, that reading is saved, unless the words
-      answer the open question."""
-    p = turn.pending
-    if p and p["kind"] == "voice_confirm" and (_yes(text) or _no(text)):
+    - `parsed` is what the words were read as: on yes, that reading is carried out, unless the words answer the
+      open question."""
+    if _typed_only(turn, text):
         await turn.say(C.t("voice_type_yes"))
         return
     payload = {"msg_id": str(turn.msg_id), "transcript": text}
     if parsed is not None:
         payload["parsed"] = parsed.model_dump(mode="json")
-    if p:
-        resume = p["payload"].get("resume") if p["kind"] == "voice_confirm" else {"kind": p["kind"], "payload": p["payload"]}
-        if resume:
-            payload["resume"] = resume
+    resume = _resume(turn)
+    if resume:
+        payload["resume"] = resume
     await ask(turn, "voice_confirm", payload, C.t("voice_readback", transcript=text))
 
 
@@ -624,8 +708,9 @@ async def _transcribed(turn: Turn, audio: bytes | None, service) -> tuple[str | 
 
 
 async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
-    """Kreyòl, French or English. Anything that would record or change something is read back first, an answer to
-    Kanè's own question included. Questions and small talk are answered right away, after showing what was heard."""
+    """Kreyòl, French or English. Anything that would record or change something is confirmed first, an answer to
+    Kanè's own question included: entries by their meaning, the rest as heard (_confirm_heard). Questions and small
+    talk are answered right away, after showing what was heard."""
     if turn.pending and turn.pending["kind"] == "delete_confirm":
         await turn.say(C.t("voice_type_this"))      # deleting everything is never done by ear
         return
@@ -650,8 +735,8 @@ async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
         turn.text = text
         await _dispatch(turn, r)
         return
-    # On "yes", a new entry is saved from this reading (a second one could differ); an answer goes back to its question.
-    await _read_back(turn, text, r if r is not None and r.type != "prompt_answer" else None)
+    # On "yes", entries are saved from this reading (a second one could differ); an answer goes back to its question.
+    await _confirm_heard(turn, text, r)
 
 
 async def _voice_english(turn: Turn, audio: bytes | None) -> None:
@@ -671,7 +756,7 @@ async def _voice_english(turn: Turn, audio: bytes | None) -> None:
     if r is None or r.type == "other" or r.confidence < LOW:
         await turn.say(C.t("voice_english"))
         return
-    await _read_back(turn, text)
+    await _confirm_heard(turn, text, r)
 
 
 # ---------------------------------------------------------------------------
@@ -910,6 +995,9 @@ async def _process_text(turn: Turn, retry: bool = False) -> None:
     if pick:
         await _answer_sale_pick(turn, pick)
         return
+    # Answers to a read-back of entries: yes, no, the number of a line, or the answer to its one question.
+    if p and p["kind"] == review.KIND and await review.answer(turn):
+        return
     # Answers to the seller tools' follow-up questions (conversion, supplier, sòl setup, loan page).
     if p and p["kind"] in tools_flow.PENDING_KINDS and await tools_flow.handle_pending(turn):
         return
@@ -958,6 +1046,8 @@ def _answers_without_model(turn: Turn, text: str) -> bool:
         return True
     if _pick_number(turn, text):
         return True
+    if kind == review.KIND and review.settles(turn, text):
+        return True
     if not p and _yes(text) and not text.strip().isdigit():
         return True
     if kind == "clarify" and currency_answer(text):
@@ -983,7 +1073,10 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
     if p and p["kind"] not in ("delete_confirm",):
         # A new message that is not an answer replaces the open question (one pending prompt per seller).
         await clear_pending(turn)
-    if r.type in ("sale", "return", "debt"):
+    if review.wanted(r):
+        # Several entries in one note, or an amount that may be for each or for all: said back first, saved on yes.
+        await review.start(turn, r)
+    elif r.type in ("sale", "return", "debt"):
         await _sales(turn, r)
     elif r.type in ("correction", "void"):
         await _correction(turn, r)
@@ -1061,7 +1154,7 @@ async def _sales(turn: Turn, r: ParseResult) -> None:
         if on_credit and kind == "sale":
             await _credit(turn, sale, rec, lines, followups)
             continue
-        if not sale.items and sale.total_amount is not None:
+        if not sale.items and sale.total_amount is not None and turn.batch is None:
             lines.append(C.t("amount_only", total=money(rec.event["total_amount"])))
             followups.insert(0, ("amount_only", {"event_id": str(rec.event["id"])}, None))
             continue
@@ -1109,6 +1202,10 @@ async def _credit(turn: Turn, sale: Sale, rec: ledger.Recorded, lines: list[str]
         return
     bal = await ledger.balance(turn.conn, cust["id"])
     lines.append(C.t("credit_balance", customer=cust["name_raw"], balance=ledger.fmt_amount(bal, turn.seller)))
+    due = ledger.due_date_from_hint(sale.due_hint, turn.seller)
+    if due:                                  # "l ap peye jedi": kept with the debt, as a date
+        await ledger.set_due(turn.conn, rec.debt_entry_id, due)
+        lines.append(C.t("credit_due", customer=cust["name_raw"], day=report.day_label(due)))
     if similar:
         followups.append(("customer_match", {"new_id": str(cust["id"]), "old_id": str(similar["id"])},
                           C.t("customer_same", new=cust["name_raw"], old=similar["name_raw"])))
@@ -1585,6 +1682,7 @@ async def _delete_step(turn: Turn) -> bool:
     if stage == 2 and confirmed:
         phone = turn.seller["phone_e164"]
         await delete_everything(turn.conn, turn.seller)
+        turn.pending, turn.queue = None, []           # nothing is left to ask about
         turn.box.ids.clear()
         turn.box.texts.clear()
         turn.box.send_unlogged(phone, C.t("delete_done"))
