@@ -157,15 +157,13 @@ async def receive(inb: whatsapp.Inbound) -> Received:
 
 async def _sms_unconfirmed(conn, inb: whatsapp.Inbound, seller: dict | None, box: Outbox) -> None:
     """An SMS from a number that has not sent a code back yet (see smscode). The right code confirms the number.
-    Anything else gets a code texted to the number; a seller's message is kept and processed after the code."""
+    Anything else gets a code texted to the number. A seller's message is kept in the log as 'held' and is never
+    processed, before or after the code: nothing tells her own message from a forged one sent "from" her number
+    while it was unconfirmed. She is asked to send it again."""
     address = inb.phone_e164
     if smscode.looks_like_code(inb.text) and await smscode.check(conn, address, "link", inb.text):
         await smscode.mark_verified(conn, address)
-        kept = 0
-        if seller:
-            kept = (await conn.execute("""update messages set status = 'parse_pending' where seller_id = %s
-                                          and channel = 'sms' and status = 'held'""", (seller["id"],))).rowcount
-        box.send_unlogged(address, C.t("sms_confirmed_kept" if kept else "sms_confirmed"))
+        box.send_unlogged(address, C.t("sms_confirmed"))
         return
     if seller is None:
         if access.refused_too_often(address):
@@ -183,7 +181,7 @@ async def _sms_unconfirmed(conn, inb: whatsapp.Inbound, seller: dict | None, box
                            (seller["id"], inb.provider_message_id, inb.kind, inb.text, inb.media_id, clock.now()))
     code = await smscode.issue(conn, address, "link")
     if code:
-        box.send_unlogged(address, C.t("sms_code_kept" if seller else "sms_code", code=code))
+        box.send_unlogged(address, C.t("sms_code", code=code))
 
 
 async def process(rec: Received) -> list[str]:

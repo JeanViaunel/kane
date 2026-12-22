@@ -3,7 +3,8 @@
 The sender number of an SMS can be forged. What a forger cannot do is read an SMS sent *to* that number. So:
 
 - An SMS number counts only after its owner sends back a code Kanè texted to it. Until then nothing from that
-  number is processed: a seller's messages are kept and processed once the number is confirmed.
+  number is processed, and what arrived before the code is never processed afterwards either: it could be forged.
+  The seller is asked to send her message again.
 - Deleting everything by SMS needs a fresh code each time, whatever was confirmed before.
 
 What this does not stop: once a number is confirmed, a forged SMS from it is still taken as the seller's (a sale

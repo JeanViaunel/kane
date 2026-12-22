@@ -674,12 +674,7 @@ CATALOG.update({
         "Kanè: kòd ou se {code}. Reponn ak kòd sa a pou konfime nimewo w.",
         "Kanè: your code is {code}. Reply with this code to confirm your number.",
     ),
-    "sms_code_kept": (
-        "Kanè: kòd ou se {code}. Reponn ak kòd sa a pou konfime nimewo w. Mwen kenbe mesaj ou a.",
-        "Kanè: your code is {code}. Reply with this code to confirm your number. I kept your message.",
-    ),
     "sms_confirmed": ("Nimewo w konfime ✓ Voye mesaj ou a ankò.", "Number confirmed ✓ Please send your message again."),
-    "sms_confirmed_kept": ("Nimewo w konfime ✓ M ap anrejistre sa w te voye a.", "Number confirmed ✓ I'm recording what you sent."),
     "delete_confirm_sms": (
         "Pou efase tout done w nèt, reponn ak kòd sa a: {code}. Nenpòt lòt repons anile.",
         "To delete all your data for good, reply with this code: {code}. Any other reply cancels.",

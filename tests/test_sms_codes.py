@@ -66,16 +66,19 @@ async def test_an_sms_from_an_unconfirmed_number_records_nothing_and_gets_a_code
     assert await qval("select count(*) from sms_codes where code_hash like %s", f"%{code_in(r[0])}%") == 0
 
 
-async def test_the_right_code_confirms_the_number_and_the_kept_message_is_processed(chat, texts):
+async def test_the_right_code_confirms_the_number_and_what_came_before_is_never_processed(chat, texts):
+    """What arrived while the number was unconfirmed may be forged ("Jan peye 5000" sent by someone else), so
+    confirming the number must not let it through. She is asked to send her message again."""
     s = Sms(PHONE)
     code = code_in((await s.send("2 diri 60"))[0])
-    assert await s.send(code) == [catalog.t("sms_confirmed_kept")]
+    assert await s.send(code) == [catalog.t("sms_confirmed")]
     assert await qval("select count(*) from sms_numbers where address = %s", PHONE) == 1
     clock.advance(minutes=2)
-    assert await conversation.retry_pending_parses() == 1              # the kept message
+    assert await conversation.retry_pending_parses() == 0
+    assert await qval("select count(*) from sale_events") == 0
+    assert await qval("select status from messages where channel = 'sms' and body = '2 diri 60'") == "held"
+    assert "Got it" in await s.say("2 diri 60")                        # sent again: from now on SMS just works
     assert await qval("select count(*) from sale_events") == 1
-    assert "Got it" in await s.say("1 lwil 40")                        # and from now on SMS just works
-    assert await qval("select count(*) from sale_events") == 2
     assert await qval("select verified_at is not null from seller_channels where channel = 'sms'")
 
 
@@ -85,7 +88,7 @@ async def test_a_wrong_code_confirms_nothing_and_five_wrong_ones_kill_the_code(c
     wrong = f"{(int(code) + 1) % 10 ** 6:06d}"
     for _ in range(smscode.MAX_TRIES):
         await s.send(wrong)
-    assert await s.send(code) != [catalog.t("sms_confirmed_kept")]     # too late: guessing is not a way in
+    assert await s.send(code) != [catalog.t("sms_confirmed")]          # too late: guessing is not a way in
     assert await qval("select count(*) from sms_numbers") == 0 and await qval("select count(*) from sale_events") == 0
 
 
