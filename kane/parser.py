@@ -488,7 +488,7 @@ class DeepSeekParser(ClaudeParser):
 
     def __init__(self, client: httpx.AsyncClient | None = None):
         s = get_settings()
-        super().__init__(client or httpx.AsyncClient(timeout=25.0, headers={"Authorization": f"Bearer {s.deepseek_api_key}"}),
+        super().__init__(client or httpx.AsyncClient(timeout=40.0, headers={"Authorization": f"Bearer {s.deepseek_api_key}"}),
                          s.deepseek_model, s.deepseek_escalation_model, s.deepseek_effort)
 
     def _system(self, known: dict[str, str]) -> str:
@@ -501,8 +501,8 @@ class DeepSeekParser(ClaudeParser):
                 r = await self.client.post(self.URL, json=body)
                 if r.status_code != 429 and r.status_code < 500 or attempt == 2:
                     return r
-            except httpx.TransportError:
-                if attempt == 2:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
+                if attempt == 2:          # a slow answer is not tried again: three waits made a 77 s reply
                     raise
             await asyncio.sleep(0.5 * 2 ** attempt)
         raise AssertionError("unreachable")
@@ -510,7 +510,7 @@ class DeepSeekParser(ClaudeParser):
     async def _call(self, model: str, text: str, ctx: ParseContext) -> tuple[ParseResult | None, RunInfo]:
         run = RunInfo(parser=model, prompt_version=PROMPT_VERSION)
         content = await self._complete(run, {
-            "max_tokens": 4096, "response_format": {"type": "json_object"},
+            "max_tokens": 8192, "response_format": {"type": "json_object"},   # long voice notes ran out at 4096
             "messages": [{"role": "system", "content": self._system(ctx.known)},
                          {"role": "user", "content": f"{seller_context_text(ctx)}\n\nMessage: {text}"}]})
         return (None if content is None else self._read(content, text, run)), run

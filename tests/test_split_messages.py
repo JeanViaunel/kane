@@ -121,3 +121,27 @@ def test_day_answer_with_extra_words(text):
 
 def test_day_answer_is_not_a_sale():
     assert day_answer("samdi pase m vann 2 diri") is None
+
+
+@pytest.mark.parametrize("text,want", [("$100k", "$100000"), ("2.5k goud", "2500 goud"), ("2,5k", "2500"), ("100K ht", "100000 ht"),
+                                       ("5kg diri", "5kg diri"), ("5 k", "5 k"), ("1.25k", "1250")])
+def test_expand_thousands(text, want):
+    from kane.normalize import expand_thousands
+    assert expand_thousands(text) == want
+
+
+def test_100k_haitian_dollars_owner_message():
+    from kane.parser import _numbers_in
+    assert 100000 in _numbers_in("Mw fek achte 50 Sak diri pou $100k ht")
+    assert currency_in_text("Mw fek achte 50 Sak diri pou $100k ht") == "$ ht"
+    assert currency_of("$ ht") == "HTD" and resolve_currency("$ ht", "HTG", None) == ("HTD", False)
+    amount, cur, credit = price_answer(_d("$100k ht"))
+    assert amount == 100000 and currency_of(cur) == "HTD" and not credit
+
+
+@pytest.mark.parametrize("text,want", [("Mw t achete yon kes let nan menl", True), ("m achte 1 kès lèt nan men l.", True),
+                                       ("I bought rice from him", True), ("m achte 1 sak diri nan men Jo", False),
+                                       ("m achte 1 sak diri", False)])
+def test_says_from_them(text, want):
+    from kane.tools_parser import says_from_them
+    assert says_from_them(text) is want

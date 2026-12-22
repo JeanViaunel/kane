@@ -44,6 +44,12 @@ CHATS = {
         ("1200", ["1,200"], []),
         ("800", ["800"], ["Thanks ✓"]),
     ],
+    "the owner's chat of 22 Dec: thousands and ht": [
+        ("Anna dwe m $500 ht", ["2,500", "Anna"], []),
+        ("Mw fek achte 50 Sak diri pou $100k ht", ["500,000"], ["don't understand the price", "How much did you pay"]),
+        ("m achte 1 sak pwa", ["How much"], []),
+        ("$2.5k ht", ["12,500"], ["Thanks ✓"]),
+    ],
     "short follow-up questions": [
         ("2 diri 100", ["100 gourdes"], []),
         ("konbyen m fè jodi a?", ["Today: 100"], []),

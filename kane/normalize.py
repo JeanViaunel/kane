@@ -226,13 +226,21 @@ def currency_of(raw: str | None) -> str | None:
     if any(x in HTG_WORDS or x.startswith("goud") for x in words):
         return "HTG"
     if (w in HTD_WORDS or w.startswith("dola") or raw.strip() == "$" or "$" in words
-            or any(x in ("ayisyen", "ayitien", "ayiti", "haitian", "haitien", "haitiens", "ht$", "htd") for x in words)):
+            or any(x in ("ayisyen", "ayitien", "ayiti", "haitian", "haitien", "haitiens", "ht$", "htd", "ht") for x in words)):
         return "HTD"
     return None
 
 
+def expand_thousands(text: str) -> str:
+    """'100k' / '100K' / '2.5k' / '2,5k' -> thousands in digits. Not '5kg' or '5 k'."""
+    def one(m: re.Match) -> str:
+        v = float(m.group(1).replace(",", ".")) * 1000
+        return str(int(v)) if v == int(v) else str(v)
+    return re.sub(r"(?<![\w.,])(\d+(?:[.,]\d+)?)[kK](?![\w])", one, text)
+
+
 # Currency words written stuck to the number: '$800ayisyen', '500goud', '20us'.
-FUSED_CURRENCY = r"goud|gourdes|gourde|gdes|gde|gd|g|htg|dola|dolar|ayisyen|ayitien|ameriken|meriken|usd|us"
+FUSED_CURRENCY = r"goud|gourdes|gourde|gdes|gde|gd|g|htg|htd|ht|dola|dolar|ayisyen|ayitien|ameriken|meriken|usd|us"
 
 
 def currency_in_text(text: str) -> str | None:
@@ -240,11 +248,11 @@ def currency_in_text(text: str) -> str | None:
 
     A safety net for when a parser drops the currency word: None when the message mixes goud with dollars.
     """
-    n = re.sub(r"(\d)(" + FUSED_CURRENCY + r")\b", r"\1 \2", norm_word(text))
+    n = re.sub(r"(\d)(" + FUSED_CURRENCY + r")\b", r"\1 \2", norm_word(expand_thousands(text)))
     if not re.search(r"\d", n):
         return None
     found = []
-    for m in re.finditer(r"\$|\b(?:dola(?: ameriken| meriken| ayisyen| us)?|ayisyen|ameriken|meriken|usd|goud|gourdes?|htg)\b|"
+    for m in re.finditer(r"\$|\b(?:dola(?: ameriken| meriken| ayisyen| us)?|ayisyen|ameriken|meriken|usd|goud|gourdes?|htg|htd|ht)\b|"
                          r"(?<=\d)\s*us\b|\bus\s*(?=\$?\s*\d)", n):
         w = m.group(0).strip()
         if w and w not in found:
@@ -288,7 +296,7 @@ def resolve_currency(currency_raw: str | None, currency_default: str, dola_means
     if cur is None:
         return currency_default, False
     if cur == "HTD":
-        if re.search(r"\b(ayisyen|ayitien|ayiti|haitian|haitien|haitiens|htd)\b|ht\$", norm_word(currency_raw)):
+        if re.search(r"\b(ayisyen|ayitien|ayiti|haitian|haitien|haitiens|htd|ht)\b|ht\$", norm_word(currency_raw)):
             return "HTD", False                       # 'dola ayisyen', '$ ayisyen': said outright, nothing to guess
         if currency_default == "USD":
             return "USD", False

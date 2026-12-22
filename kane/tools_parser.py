@@ -17,7 +17,7 @@ from .schema import Item, MarketAct, ParseResult, Purchase, Question, Settings, 
 
 CUR = r"(?: (goud|g|htg|dola(?: ameriken| ayisyen)?|\$|us|usd))?"
 # A sign before the number and a word after it: '$ 400 ayisyen', '$ 50 us'. Group 1 = sign, 2 = number, 3 = word.
-PRE_NUM = r"(\$ )?(\d+(?:\.\d+)?)(?: (goud|g|htg|dola(?: ameriken| ayisyen| meriken)?|\$|us|usd|ayisyen|ayitien|ameriken|meriken))?"
+PRE_NUM = r"(\$ )?(\d+(?:\.\d+)?)(?: (goud|g|htg|htd|ht|dola(?: ameriken| ayisyen| meriken)?|\$|us|usd|ayisyen|ayitien|ameriken|meriken))?"
 NUM = r"(\d+(?:\.\d+)?)"
 ME = r"(?:m|mwen|mw|i|moi|j'ai|j ai|je|j)"
 NAME = r"([a-z][a-z' ]{0,30}?)"
@@ -178,6 +178,13 @@ def _cur_words(sign: str | None, word: str | None) -> str | None:
     """'$' + 'ayisyen' -> '$ ayisyen' (Haitian dollars); '$' alone -> '$'; neither -> None."""
     parts = [x.strip() for x in (sign, word) if x and x.strip()]
     return " ".join(parts) or None
+
+
+def says_from_them(text: str) -> bool:
+    """'m achte 1 kès lèt nan men l', '... nan menl.': bought from him/her, named only by the pronoun."""
+    from .rules_parser import _prep
+    d = " ".join(w for w in _prep(text).split() if w != "zzsep")
+    return bool(re.search(FROM_PRONOUN, d.strip(" .!?")))
 
 
 def is_pronoun_supplier(raw: str | None) -> bool:

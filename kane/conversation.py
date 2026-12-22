@@ -751,12 +751,20 @@ async def _voice_openai(turn: Turn, audio: bytes | None) -> None:
     heard = await _parse(turn, text)
     await _log_runs(turn, ParseOutcome(None, [RunInfo(parser="openai-asr", prompt_version="asr", cost_usd=cost), *heard.runs]))
     r = heard.result
+    by_rules = bool(heard.runs) and heard.runs[-1].parser == "rules" and get_settings().parser_mode != "rules"
+    if by_rules and len(text.split()) > 25:
+        await turn.say(C.t("voice_split", transcript=text))   # the AI gave up and the backup reader can't do a story
+        return
     if r is not None and r.type in ("question", "help", "other"):
         await turn.say(C.t("voice_heard", transcript=text))
         turn.text = text
         await _dispatch(turn, r)
         return
     # On "yes", entries are saved from this reading (a second one could differ); an answer goes back to its question.
+    # A guess from the backup reader is not kept: it gets the heard words back, and "yes" then reads the note again.
+    if by_rules:
+        await _read_back(turn, text, None)
+        return
     await _confirm_heard(turn, text, r)
 
 

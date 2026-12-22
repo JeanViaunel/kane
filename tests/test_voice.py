@@ -306,3 +306,26 @@ async def test_a_long_note_gets_the_too_long_sentence_not_could_not_make_out(cha
         return b"x" * (stt.OPENAI_MAX_BYTES + 1)
     monkeypatch.setattr(channels, "download_media", long_note)
     assert await listen(chat, "whatever was said") == catalog.t("voice_too_long")
+
+
+@pytest.mark.db
+async def test_a_long_note_the_ai_could_not_read_is_not_guessed(chat, listen, monkeypatch):
+    """The AI timed out and the backup reader answered: a long story is not turned into a guessed sale."""
+    from kane import conversation
+    from kane.parser import RulesOnlyParser
+
+    class Fallback:                       # like the AI parser after its fallback: not RulesOnlyParser, rules run last
+        async def parse(self, text, ctx):
+            return await RulesOnlyParser().parse(text, ctx)
+
+    async def parser(turn):
+        return Fallback()
+    monkeypatch.setenv("PARSER_MODE", "deepseek")
+    reset_settings()
+    monkeypatch.setattr(conversation, "_parser", parser)
+    long = ("m achte twa mamit diri pou 150 goud epi Tiandre te achte yon kilo vyann a kredi pou 300 goud "
+            "epi m vann de mamit pwa pou 200 goud apre sa m peye Tipye 500 goud")
+    r = await listen(chat, long)
+    assert "too many things" in r and await sales() == 0
+    r = await listen(chat, "2 diri 100")                     # short: read back, then read again on yes
+    assert "YES or NO" in r

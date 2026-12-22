@@ -35,6 +35,7 @@ FRENCH: dict[str, str] = {
     "voice_english": "Pour les messages vocaux, je ne comprends que l'anglais pour le moment. Parlez anglais, par exemple : \"I sold two rice for sixty\". Ou écrivez la vente.",
     "voice_heard": "J'ai entendu : \"{transcript}\"",
     "voice_unclear": "Je n'ai pas bien entendu ce message vocal. Réessayez près du téléphone, ou écrivez-le.",
+    "voice_split": "J'ai entendu : \"{transcript}\"\nC'est trop de choses dans un seul message. Envoyez chaque vente, achat ou dette à part, par exemple : \"m achte 3 mamit diri 450 goud\".",
     "voice_later": "Je ne peux plus écouter de messages vocaux aujourd'hui. Écrivez-le, s'il vous plaît.",
     "voice_type_this": "Pour effacer toutes vos données, écrivez votre réponse, s'il vous plaît.",
     "voice_signup": "Pour l'inscription, écrivez votre réponse, s'il vous plaît.",
