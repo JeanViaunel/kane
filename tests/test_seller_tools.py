@@ -218,6 +218,12 @@ async def test_unanswered_price_is_not_asked_forever(chat):
     assert "haven't told me the price" not in r
 
 
+async def test_price_in_thousands_of_haitian_dollars(chat):
+    await chat.say("m achte 50 sak diri")
+    r = await chat.say("$100k ht")
+    assert "500,000 gourdes" in r
+
+
 async def test_price_answer_forms_and_reask(chat):
     await chat.say("m achte 1 sak diri")
     r = await chat.say("bagay sa a")

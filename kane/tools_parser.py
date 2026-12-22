@@ -17,7 +17,7 @@ from .schema import Item, MarketAct, ParseResult, Purchase, Question, Settings, 
 
 CUR = r"(?: (goud|g|htg|dola(?: ameriken| ayisyen)?|\$|us|usd))?"
 # A sign before the number and a word after it: '$ 400 ayisyen', '$ 50 us'. Group 1 = sign, 2 = number, 3 = word.
-PRE_NUM = r"(\$ )?(\d+(?:\.\d+)?)(?: (goud|g|htg|dola(?: ameriken| ayisyen| meriken)?|\$|us|usd|ayisyen|ayitien|ameriken|meriken))?"
+PRE_NUM = r"(\$ )?(\d+(?:\.\d+)?)(?: (goud|g|htg|htd|ht|dola(?: ameriken| ayisyen| meriken)?|\$|us|usd|ayisyen|ayitien|ameriken|meriken))?"
 NUM = r"(\d+(?:\.\d+)?)"
 ME = r"(?:m|mwen|mw|i|moi|j'ai|j ai|je|j)"
 NAME = r"([a-z][a-z' ]{0,30}?)"

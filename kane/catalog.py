@@ -172,6 +172,10 @@ CATALOG: dict[str, tuple[str, str]] = {
     "voice_heard": ("Mwen tande: \"{transcript}\"", "I heard: \"{transcript}\""),
     "voice_unclear": ("Mwen pa byen tande mesaj vokal la. Eseye ankò, pale toupre telefòn nan, oswa ekri l.",
                       "I couldn't make out that voice note. Please try again close to the phone, or type it."),
+    "voice_split": ("Mwen tande: \"{transcript}\"\nSe twòp bagay nan yon sèl mesaj pou m. Voye chak vant, acha oswa dèt apa, "
+                    "pa egzanp: \"m achte 3 mamit diri 450 goud\".",
+                    "I heard: \"{transcript}\"\nThat's too many things in one message for me. Send each sale, purchase or debt "
+                    "on its own, for example: \"I bought 3 mamit rice 450 gourdes\"."),
     "voice_later": ("Mwen pa ka koute mesaj vokal ankò jodi a. Tanpri ekri l.",
                     "I can't listen to more voice notes today. Please type it."),
     "voice_type_this": ("Pou efase tout done w, tanpri ekri repons lan.", "To delete all your data, please type your answer."),
