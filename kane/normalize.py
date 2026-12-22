@@ -155,7 +155,20 @@ def words_to_digits(text: str) -> str:
     out: list[str] = []
     i = 0
     while i < len(tokens):
-        if _is_number_word(tokens, i):
+        if tokens[i].isdigit() and i + 1 < len(tokens) and tokens[i + 1] in THOUSAND and 0 < int(tokens[i]) < 1000:
+            # '10 mil' = 10000, '2 mil senksan' = 2500: digits said or written before the word for a thousand.
+            value, j = int(tokens[i]) * 1000, i + 2
+            run = []
+            while j < len(tokens) and _is_number_word(tokens, j) and word_value(tokens[j]) < 1000:
+                run.append(tokens[j])
+                j += 1
+            if run and 100 <= _run_value(run) < 1000:        # 'senksan' belongs to it; 'de' starts the next thing
+                value += _run_value(run)
+            else:
+                j = i + 2
+            out.append(str(value))
+            i = j
+        elif _is_number_word(tokens, i):
             j = i
             run: list[str] = []
             while j < len(tokens) and _is_number_word(tokens, j):
@@ -190,6 +203,7 @@ UNIT_WORDS = {
     "kes": "kes", "kès": "kes", "caisse": "kes", "case": "kes", "crate": "kes",
     "bwat": "bwat", "boite": "bwat", "box": "bwat", "douzen": "douzen", "douzèn": "douzen", "douzaine": "douzen", "dozen": "douzen",
     "unit": "unit", "inite": "unit", "pyes": "unit", "pye": "unit", "pièce": "unit",
+    "kilo": "kilo", "kilogram": "kilo", "kg": "kilo",
 }
 
 # ---------------------------------------------------------------------------

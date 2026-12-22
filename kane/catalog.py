@@ -617,7 +617,7 @@ REPORT = {
 UNIT_NAMES = {"unit": ("pyès", "piece"), "sak": ("sak", "sack"), "mamit": ("mamit", "mamit"), "ti mamit": ("ti mamit", "small mamit"),
               "lb": ("liv", "pound"), "galon": ("galon", "gallon"), "boutey": ("boutèy", "bottle"), "pake": ("pakè", "pack"),
               "gode": ("gode", "cup"), "kes": ("kès", "case"), "bwat": ("bwat", "box"), "bal": ("bal", "bale"),
-              "douzen": ("douzèn", "dozen")}
+              "douzen": ("douzèn", "dozen"), "kilo": ("kilo", "kilo")}
 FREQ_NAMES = {"day": ("chak jou", "every day"), "week": ("chak semèn", "every week"), "month": ("chak mwa", "every month")}
 TOMORROW = ("demen", "tomorrow")
 CURRENCY_NAMES = {"HTG": ("goud", "gourdes", "gourdes"), "HTD": ("dola ayisyen", "Haitian dollars", "dollars haïtiens"), "USD": ("dola ameriken", "US dollars", "dollars américains")}

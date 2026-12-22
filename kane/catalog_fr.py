@@ -250,7 +250,7 @@ MONTHS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "
              "novembre", "décembre"]
 UNIT_NAMES_FR = {"unit": "pièce", "sak": "sac", "mamit": "marmite", "ti mamit": "petite marmite", "lb": "livre",
                  "galon": "gallon", "boutey": "bouteille", "pake": "paquet", "gode": "godet", "kes": "caisse",
-                 "bwat": "boîte", "bal": "balle", "douzen": "douzaine"}
+                 "bwat": "boîte", "bal": "balle", "douzen": "douzaine", "kilo": "kilo"}
 FREQ_NAMES_FR = {"day": "chaque jour", "week": "chaque semaine", "month": "chaque mois"}
 TOMORROW_FR = "demain"
 

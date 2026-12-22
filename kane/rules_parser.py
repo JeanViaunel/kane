@@ -15,7 +15,7 @@ import re
 from . import tools_parser
 from .normalize import (FUSED_CURRENCY, HALF, SPELLING, UNIT_WORDS, currency_of, norm_word, words_to_digits)
 from .schema import (Correction, DebtPayment, Item, ParseResult, PriceStatement, PromptAnswer, Question, Sale,
-                     Settings)
+                     Settings, settle)
 
 YES = {"wi", "ui", "yes", "oui", "yep", "wep", "we", "dako", "ok", "okay", "oke", "sa k bon", "se sa", "1", "y", "korek", "correct", "right", "wi se sa"}
 NO = {"non", "no", "pa", "nope", "n", "2", "se pa sa", "pa sa", "non se pa sa"}
@@ -26,6 +26,8 @@ FILLER = {"a", "la", "nan", "an", "yo", "m", "mwen", "mw", "vann", "vand", "sold
           "the", "i", "of", "kob", "lajan", "for", "chak", "each", "pyes", "pou", "ki", "sa", "ou", "w", "li", "l",
           "bay", "kliyan", "moun", "yon", "pran", "took", "take", "swa", "sou"}
 SEPARATORS = {"ak", "and", "et", "e", "plus", "+", "epi"}
+EACH = {"chak", "each", "chaque", "chakenn"}                  # "150 chak": the price of one, not of all
+EACH_TAIL = {"grenn", "pyes", "youn", "a", "la", "an", "yo"}  # "chak grenn mamit la": still just "each"
 TIME_HINTS = [
     (r"\b(maten an|maten a|this morning|ce matin|dimaten)\b", "maten an"),
     (r"\b(aye|ye|yesterday|hier)\b", "ye"),
@@ -148,6 +150,19 @@ class RulesParser:
     # ------------------------------------------------------------------ public
 
     def parse(self, text: str, pending_kind: str | None = None) -> ParseResult:
+        """One message. A note that starts two things or more ("m achte ... Jan pran ... a kredi") is read part by
+        part (notes.py) and comes back as type "multi"; everything else is read as one thing."""
+        from . import notes
+        raw_norm = norm_word(text)
+        r = None
+        if not self._prompt_answer(raw_norm, "", None):
+            r = notes.split(text, self)
+        r = settle(r) if r else self.parse_one(text, pending_kind)
+        r.parser = self.name
+        return r
+
+    def parse_one(self, text: str, pending_kind: str | None = None) -> ParseResult:
+        """The message read as one thing: one sale (or a list of plain sales), one purchase, one question."""
         raw_norm = norm_word(text)
         segmented = _prep(text)
         d = " ".join(w for w in segmented.split() if w != "zzsep")
@@ -431,6 +446,11 @@ class RulesParser:
             elif w == "pou" or w == "for":
                 toks.append(("pou",))
                 i += 1
+            elif w in EACH:
+                i += 1
+                while i < len(words) and (words[i] in EACH_TAIL or words[i] in UNIT_WORDS):
+                    i += 1
+                toks.append(("each",))
             elif " ".join(words[i:i + 2]) in UNIT_WORDS:
                 toks.append(("unit", UNIT_WORDS[" ".join(words[i:i + 2])]))
                 i += 2
@@ -458,6 +478,7 @@ class RulesParser:
         currency = None
         qty: float | None = None
         unit: str | None = None
+        each_next = False               # "chak" was said: the next amount is the price of one unit
         k = 0
         while k < len(toks):
             tk = toks[k]
@@ -469,6 +490,13 @@ class RulesParser:
                     v += 0.5
                     k += 1
                     nxt = toks[k + 1] if k + 1 < len(toks) else None
+                after_cur = next((t for t in toks[k + 1:] if t[0] != "cur"), None)
+                if (each_next or after_cur and after_cur[0] == "each") and not (nxt and nxt[0] in ("prod", "unit")) \
+                        and items and items[-1].unit_price is None and items[-1].line_amount is None:
+                    items[-1].unit_price = v            # '3 mamit diri 150 chak', 'chak mamit 150'
+                    each_next = False
+                    k += 1
+                    continue
                 if nxt and nxt[0] in ("prod", "unit"):
                     if qty is not None:
                         conf = min(conf, 0.55)  # '2 100 diri' is ambiguous
@@ -513,9 +541,17 @@ class RulesParser:
             elif kind == "cur":
                 currency = currency or tk[1]
                 k += 1
+            elif kind == "each":
+                each_next = True
+                k += 1
             elif kind == "pou":
                 # 'X diri pou 60': line amount; a bundle when the quantity is more than 1
-                if items and nxt and nxt[0] == "num" and items[-1].line_amount is None:
+                if each_next and items and nxt and nxt[0] == "num" and items[-1].unit_price is None \
+                        and items[-1].line_amount is None:
+                    items[-1].unit_price = nxt[1]       # 'chak mamit pou 150'
+                    each_next = False
+                    k += 2
+                elif items and nxt and nxt[0] == "num" and items[-1].line_amount is None:
                     items[-1].line_amount = nxt[1]
                     if items[-1].quantity > 1:
                         items[-1].bundle_size = items[-1].quantity
@@ -531,6 +567,9 @@ class RulesParser:
                 k += 1
         if qty is not None:
             trailing.append(qty)
+        for it in items:                                # quantity x the price of one: worked out here, once
+            if it.unit_price is not None and it.line_amount is None:
+                it.line_amount = round(it.quantity * it.unit_price, 2)
         total = None
         if trailing:
             if len(trailing) > 1:
