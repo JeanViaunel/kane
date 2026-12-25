@@ -34,7 +34,10 @@ job takes it from there (`kane/conversation.py`: `receive`, `process`, `retry_pe
   a short model-written reply in the seller's chosen language. Not on WhatsApp unless `SMALLTALK_ON_WHATSAPP=true`: its
   rules for business accounts do not allow open chat with a model.
 - **Nothing a voice note says is saved before a typed yes.** It is read back first, an answer to Kanè's own question
-  included.
+  included. The read-back is what Kanè understood, one line per entry, not the words it heard (see "How a note is
+  confirmed" below).
+- **A note can hold several entries.** A sale, a credit sale, a purchase, a payment and a supplier debt in one note are
+  split and saved one by one, and a part Kanè cannot read is quoted back with one question about that part.
 - **Money is never recorded on a guess.** A payment under a name that is only close to one on record, or a cancel
   that could mean two sales, gets a question first.
 - **Guardrails**: off-topic, harmful, privacy and distress messages get a fixed text. Model replies with invented numbers,
@@ -52,6 +55,57 @@ job takes it from there (`kane/conversation.py`: `receive`, `process`, `retry_pe
 - Escalation calls to Claude Sonnet 5.5 use the API's server-side `fallbacks` option, so a declined request
   is retried on a fallback model automatically.
 
+## How a note is confirmed
+
+A note is one message, typed or spoken, and it can report several things at once. For example:
+
+> M vann 3 mamit diri, 150 goud chak. Tiandre pran yon kilo vyann a kredi pou 200 goud. Janèt achte 450 goud pwa
+> a kredi, l ap peye jedi. Mwen achte 5 sak siman pou 10 mil goud nan men Joseph.
+
+1. **Split.** The parser returns type `multi` with one entry per thing said (`kane/schema.py`: `Entry`, kinds sale,
+   return, debt, purchase, debt_payment, supplier, unclear). The model does this when a key is set; the rules parser
+   (`kane/notes.py`) does it otherwise. "150 goud chak" is kept as a unit price and multiplied by the database side
+   (`schema.settle`), never by the model. A part that cannot be read becomes an `unclear` entry that keeps the
+   seller's own words.
+2. **Read back by meaning** (`kane/review.py`). Kanè answers with what it will write down, in the seller's language:
+
+   ```
+   Men sa m konprann:
+   1. Vant: 3 mamit diri, 150 goud chak = 450 goud
+   2. Tiandre pran a kredi: 1 kilo vyann = 200 goud
+   3. Janèt pran a kredi: 1 pwa = 450 goud, l ap peye Jedi 31 desanm 2026
+   4. Acha: 5 sak siman = 10,000 goud, nan men Joseph
+
+   Reponn WI pou m anrejistre tout, NON pou m pa anrejistre anyen, oswa nimewo liy ki pa bon an.
+   ```
+
+   (The note was sent on Thursday, December 24, 2026, so "jedi" is the Thursday after.)
+
+3. **One useful question at a time**, only where an entry cannot be saved as it stands, in this order: a part it
+   did not understand (quoted, "write it another way, or PASE"), a price that could be each or for all (CHAK or TOUT),
+   a credit with no name, an entry with no amount. The seller can answer PASE to leave a part out.
+4. **A typed answer decides.** WI saves every line, NON saves nothing, and a line number lets the seller rewrite
+   that line or answer RETIRE to drop it. A spoken yes never saves anything.
+5. **Each entry is saved through the same code as a single message** (stock, customer balance, supplier debt), all
+   under the note's own message, so a correction or a cancel still finds them. Follow-up questions an entry raises
+   (same customer? which currency?) are asked one after the other, never dropped.
+
+What goes where:
+
+| The seller sends | Kanè does |
+|---|---|
+| A typed message with one entry | Saves it and answers with what it saved (as before) |
+| A typed message with several entries | Reads them back by meaning, saves on WI |
+| A voice note that records something | Reads it back by meaning, saves on a typed WI |
+| A voice note that is a command or a question (cancel, settings, "how much today?") | Reads the heard words back ("Mwen tande: ..."), as before |
+| A voice note that answers Kanè's open question | Reads the heard words back, as before |
+| A voice note while the model is not answering (the backup rules reader took over) | Reads the heard words back and reads the note again on a typed WI; a long one (over 25 words) gets "send each sale, purchase or debt on its own" |
+
+A day the customer promised to pay ("l ap peye jedi") is turned into a real date in the seller's time zone
+(`ledger.due_date_from_hint`: a weekday means the next such day, never today) and stored on the debt
+(`debt_entries.due_on`, migration 015). It is shown in the read-back and in the reply after saving; reminders do not
+use it yet.
+
 ## Code map
 
 | Path | What it is |
@@ -65,6 +119,8 @@ job takes it from there (`kane/conversation.py`: `receive`, `process`, `retry_pe
 | `kane/summary.py` | Daily summary |
 | `kane/export.py` | Signed 24-hour data links, data page, CSV, delete everything |
 | `kane/catalog.py` | Every message Kanè sends, in Kreyòl and English (**needs a native speaker's review**) |
+| `kane/notes.py` | Rules fallback that splits a note with several entries, and reads who, what, how much and when from each |
+| `kane/review.py` | The read-back by meaning: one line per entry, one question at a time, save on a typed yes |
 | `kane/whatsapp.py`, `kane/outbound.py`, `kane/sending.py` | WhatsApp Cloud API in and out; costs, quiet hours, 24-hour window; failed replies sent again, once each |
 | `kane/telegram.py`, `kane/sms.py`, `kane/smscode.py` | Telegram and SMS (both polled); one-time codes for SMS numbers |
 | `kane/masking.py` | Keeps known names and phone numbers out of what goes to the model provider |

@@ -47,7 +47,7 @@ async def sales():
 async def test_nothing_is_saved_until_confirmed(chat, hear):
     hear("2 rice 60 gourdes")
     r = await chat.send("", kind="audio", media_id="f")
-    assert 'I heard: "2 rice 60 gourdes"' in r[0] and await sales() == 0
+    assert r == ["I understood: Sale: 2 diri = 60 gourdes. Is that right? Reply YES or NO."] and await sales() == 0    # the meaning, not the words
     assert "Got it ✓" in await chat.say("yes") and await sales() == 1
     await chat.send("", kind="audio", media_id="f")
     assert "type the sale" in await chat.say("no") and await sales() == 1
@@ -122,7 +122,7 @@ def listen(monkeypatch):
 @pytest.mark.db
 async def test_kreyol_sale_is_read_back_then_saved(chat, listen):
     r = await listen(chat, "Mwen vann de mamit diri pou san goud.")
-    assert "I heard:" in r and "YES or NO" in r and await sales() == 0
+    assert "I understood: Sale: 2 mamit diri = 100 gourdes" in r and "YES or NO" in r and await sales() == 0
     assert "100 gourdes" in await chat.say("wi") and await sales() == 1
     async with transaction() as c:
         assert await fetchval(c, "select count(*) from parse_runs where parser='openai-asr' and cost_usd_estimate > 0") == 1

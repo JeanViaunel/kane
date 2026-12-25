@@ -91,6 +91,9 @@ async def _buttons(conn, seller: dict) -> list[list[str]]:
     kind = p["kind"] if p else None
     if kind == "delete_confirm":
         kind = f"delete_{(p['payload'] or {}).get('stage', 1)}"
+    if kind == "note_review":                # a read-back of entries: the buttons follow its open question
+        payload = p["payload"] or {}
+        kind = f"review_{(payload.get('ask') or {}).get('what') or ('many' if len(payload.get('entries', [])) > 1 else 'one')}"
     if kind in C.ANSWERS:
         return [C.word(C.ANSWERS[kind])]
     if kind or seller["status"] == "pending":
