@@ -644,11 +644,11 @@ def _typed_only(turn: Turn, text: str) -> bool:
 
 def _resume(turn: Turn) -> dict | None:
     """The question that was open when a voice note came in. It is kept inside the read-back and put back when
-    the seller answers it. A read-back that was itself open is not kept: the new note takes its place."""
+    the seller answers it. An open read-back of entries is kept the same way: it is a draft, never dropped."""
     p = turn.pending
     if not p:
         return None
-    if p["kind"] == "voice_confirm" or p["kind"] == review.KIND and not (p["payload"] or {}).get("ask"):
+    if p["kind"] == "voice_confirm":
         return (p["payload"] or {}).get("resume")
     return {"kind": p["kind"], "payload": {k: v for k, v in (p["payload"] or {}).items() if k != "_next"}}
 
@@ -952,7 +952,7 @@ def _hhmm(t: time) -> str:
 async def _context(turn: Turn) -> ParseContext:
     return ParseContext(
         pending_kind=turn.pending["kind"] if turn.pending else None,
-        pending_question=(turn.pending["payload"] or {}).get("q") if turn.pending else None,
+        pending_question=_open_question(turn.pending),
         seller_aliases=await ledger.seller_aliases(turn.conn, turn.seller["id"]),
         price_book=await ledger.price_book(turn.conn, turn.seller["id"]),
         known=turn.lex,
@@ -960,6 +960,18 @@ async def _context(turn: Turn) -> ParseContext:
                  for h in await _recent(turn, 6, 2)],
         names=await _names(turn),
     )
+
+
+def _open_question(pending: dict | None) -> str | None:
+    """The open question as the model is shown it. For a read-back of entries, the lines come with it: the
+    question alone ("Line 2: how much?") does not say what the lines are."""
+    if not pending:
+        return None
+    payload = pending["payload"] or {}
+    q, lines = payload.get("q"), payload.get("lines")
+    if pending["kind"] == review.KIND and lines and lines not in (q or ""):
+        return C.t("review_so_far", lines=lines) + ("\n" + q if q else "")
+    return q
 
 
 async def _names(turn: Turn) -> list[tuple[str, str]]:
@@ -1099,9 +1111,22 @@ async def _dispatch(turn: Turn, r: ParseResult) -> None:
         # Nothing Kanè can read, while its question is open: ask again rather than guess or chat.
         if await tools_flow.reask(turn):
             return
+    draft = None
+    if p and p["kind"] == review.KIND:
+        # An open read-back is a draft: what she says next changes it, joins it, or is handled beside it.
+        how = await review.interrupted(turn, r)
+        if how == "done":
+            return
+        draft = (review.held(p), how == "quiet")
     if p and p["kind"] not in ("delete_confirm",):
         # A new message that is not an answer replaces the open question (one pending prompt per seller).
         await clear_pending(turn)
+    await _carry_out(turn, r)
+    if draft:
+        await review.put_back(turn, *draft)
+
+
+async def _carry_out(turn: Turn, r: ParseResult) -> None:
     if review.wanted(r):
         # Several entries in one note, or an amount that may be for each or for all: said back first, saved on yes.
         await review.start(turn, r)
@@ -1485,21 +1510,32 @@ async def _correction(turn: Turn, r: ParseResult) -> None:
     else:
         target = await ledger.find_target(turn.conn, turn.seller["id"], c.target if c else "last",
                                           c.target_hint if c else None, c.product_from if c else None)
+        said_last = re.search(r"\b(denye|last|dernier|derniere)\b", norm_word(turn.text or ""))
+        if target is not None and (c is None or c.target == "last" and not c.product_from) and not said_last:
+            # "retire l" after a note that saved several sales: which one? Never the last one on a guess.
+            same_note = await fetchall(turn.conn, """
+                select e.* from sale_events e where e.seller_id = %s and e.message_id = %s and e.status = 'active'
+                order by e.created_at, e.id""",
+                                       (turn.seller["id"], target["message_id"]))
+            if len(same_note) > 1:
+                await _ask_which_sale(turn, r, same_note[-MAX_PICK:], "sale_pick_note")
+                return
     if target is None:
         await turn.say(C.t("nothing_to_fix"))
         return
     await _apply_correction(turn, r, target)
 
 
-async def _ask_which_sale(turn: Turn, r: ParseResult, sales: list[dict]) -> None:
+async def _ask_which_sale(turn: Turn, r: ParseResult, sales: list[dict], key: str = "sale_pick") -> None:
     tz = ledger.tz_of(turn.seller)
     lines = []
     for n, ev in enumerate(sales, 1):
         at = ev["occurred_at"].astimezone(tz)
         rb = ledger.make_readback(ev, await ledger.event_items(turn.conn, ev["id"]), turn.seller)
-        lines.append(f"{n}. {at.hour}:{at.minute:02d}  {rb}")
+        who = ev.get("customer_id") and await fetchval(turn.conn, "select name_raw from customers where id = %s", (ev["customer_id"],))
+        lines.append(f"{n}. {at.hour}:{at.minute:02d}  {rb}" + (f" ({who})" if who else ""))
     await ask(turn, "sale_pick", {"event_ids": [str(ev["id"]) for ev in sales], "result": r.model_dump(mode="json")},
-              C.t("sale_pick", n=len(sales), options="\n".join(lines)))
+              C.t(key, n=len(sales), options="\n".join(lines)))
 
 
 def _pick_number(turn: Turn, text: str) -> int | None:

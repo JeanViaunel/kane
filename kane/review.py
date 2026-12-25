@@ -33,6 +33,15 @@ asked after the save; if several open, they are asked one after the other (conve
 
 The open read-back is the pending prompt "note_review". Its payload holds the entries as plain data, which
 question is open ("ask"), what was skipped, and for a voice note the transcript and the note's message id.
+
+The read-back is a draft she can keep talking to. Until she types WI or NON, nothing she sends throws it away:
+  - "retire liy 2", "2 retire", "liy 3 se 500 goud", "liy 2: Jan pran 3 diri a kredi 90" change that line;
+  - "retire Janèt", "Janèt se 500" find the line by the person (or the product) it names;
+  - an entry said again for the same person and product ("non, Janèt pran pwa pou 500 a kredi") takes the place
+    of its line; another voice note, or a typed note with several entries, adds its entries as new lines;
+  - one clear typed entry is saved at once as it always was, a question is answered, a command is carried out,
+    and the read-back is then put back (put_back);
+  - words Kanè cannot read get the open question again, never a new start.
 """
 from __future__ import annotations
 
@@ -51,6 +60,10 @@ SKIP_WORDS = {"pase", "passer", "skip", "sote", "kite", "kite l", "kite sa", "pa
 REMOVE_WORDS = SKIP_WORDS | {"retire", "retire l", "retirer", "remove", "efase", "efase l", "delete", "anile", "anile l", "wete", "wete l"}
 EACH_WORDS = re.compile(r"\b(chak|each|chaque|chakenn|youn|pa pyes|pa inite)\b")
 ALL_WORDS = re.compile(r"\b(tout|total|all|tous|toutes|ansanm|an tout|en tout)\b")
+_REMOVE = r"(?:retire|retirer|efase|effacer|wete|anile|anule|annule|remove|delete|cancel)"
+_LINE = r"(?:liy|line|ligne|nimewo|no)"
+# "non, ...", "se pa sa, ...": she is correcting what she was shown, not adding to it.
+_CORRECTING = re.compile(r"^(?:non|no|nan|se pa sa|pa sa|korije|correction)\b[\s,.:;!-]*", re.I)
 # Questions the handlers open after saving that the read-back has already put, or let her skip.
 ASKED_HERE = {"credit_who", "credit_amount", "purchase_amount", "purchase_supplier", "amount_only", "clarify"}
 # Asked first among the rest: until they are answered, the entry they are about is not saved.
@@ -214,8 +227,15 @@ def _load(payload: dict) -> list[Entry]:
 async def start(turn, r: ParseResult, heard: str | None = None) -> None:
     """Begin: say what was understood, or ask the first question. `heard` is the transcript of a voice note."""
     cv = _conv()
+    p = turn.pending
+    if p and p["kind"] == KIND and (p["payload"] or {}).get("entries"):
+        await _join(turn, _state(turn), entries_of(r), restated=False, said=heard)   # the open read-back is kept: this adds to it
+        return
+    first = entries_of(r)
+    for e in first:
+        _names_as_said(e, e.source_text or heard or turn.text)
     state = {"msg_id": str(turn.msg_id), "voice": heard is not None, "transcript": heard,
-             "entries": [e.model_dump(mode="json") for e in entries_of(r)],
+             "entries": [e.model_dump(mode="json") for e in first],
              "parser": r.parser, "confidence": r.confidence, "skipped": {}, "ask": None}
     resume = cv._resume(turn) if heard is not None else None
     if resume:
@@ -240,7 +260,7 @@ async def _show(turn, state: dict, whole: bool = False, note: str | None = None)
         if what:
             ask = {"i": i, "what": what}
             break
-    state = {**state, "ask": ask}
+    state = {**state, "ask": ask, "lines": lines}
     head = [note] if note else []
     if ask:
         q = await _question(turn, entries[ask["i"]], ask["what"], ask["i"] + 1 if many else None)
@@ -318,6 +338,9 @@ async def answer(turn) -> bool:
         await _close(turn, state, C.t("voice_retype") if voice_one else
                      C.t("voice_retype_answer") if state.get("resume") else C.t("review_cancelled"))
         return True
+    said = await _in_words(turn, entries, text)
+    if said:
+        return await _change_line(turn, state, entries, *said)
     if not ask:
         n = _pick(state, text)
         if n:
@@ -385,6 +408,128 @@ async def _again(turn, state: dict) -> bool:
     return False
 
 
+def _person(e: Entry) -> str | None:
+    """The customer or supplier an entry names."""
+    if e.sale:
+        return e.sale.customer_raw
+    if e.purchase:
+        return e.purchase.supplier_raw
+    if e.debt_payment:
+        return e.debt_payment.customer_raw
+    if e.supplier:
+        return e.supplier.supplier_raw
+    return None
+
+
+async def _products(turn, e: Entry) -> list[str]:
+    part = e.sale or e.purchase
+    if part is None:
+        return []
+    return [i["product_norm"] for i in (await _goods(turn, part))[0]]
+
+
+async def _line_of(turn, entries: list[Entry], hint: str | None) -> int | None:
+    """The one line a few words point at: its number, the person it names, or a product only it holds."""
+    hint = (hint or "").strip()
+    m = re.fullmatch(rf"(?:{_LINE})?\s*#?\s*(\d{{1,2}})", norm_word(hint))
+    if m:
+        n = int(m.group(1))
+        return n - 1 if 1 <= n <= len(entries) else None
+    want = ledger.norm_name(hint)
+    if not want:
+        return None
+    by_person = [i for i, e in enumerate(entries) if _person(e) and ledger.norm_name(_person(e)) == want]
+    if len(by_person) == 1:
+        return by_person[0]
+    if by_person:
+        return None
+    _, pnorm = await ledger.resolve_product(turn.conn, turn.seller["id"], want)
+    by_product = [i for i, e in enumerate(entries) if {want, pnorm} & set(await _products(turn, e))]
+    return by_product[0] if len(by_product) == 1 else None
+
+
+async def _in_words(turn, entries: list[Entry], text: str) -> tuple[int, str] | None:
+    """(line, what to do with it) when the message names a line and says what to change: "retire liy 2",
+    "2 retire", "liy 3 se 500 goud", "liy 2: Jan pran 3 diri a kredi 90", "retire Janèt", "Janèt se 500".
+    A bare number is the old way (answer() asks what to do with the line), and "2 diri 60" is a sale."""
+    t = _CORRECTING.sub("", text.strip()).strip() or text.strip()
+    many = len(entries) > 1
+    m = re.match(rf"(?i)^{_REMOVE}\s+(?:{_LINE}\s*)?#?\s*(\d{{1,2}})\s*[.!]?$", t)
+    if m and many and 1 <= int(m.group(1)) <= len(entries):
+        return int(m.group(1)) - 1, "retire"
+    m = re.match(rf"(?i)^{_LINE}\s*#?\s*(\d{{1,2}})\s*[:.)\-,]?\s*(\S.*)$", t) \
+        or re.match(r"^#?\s*(\d{1,2})\s*[:)\-]\s*(\S.*)$", t) \
+        or re.match(rf"(?i)^#?\s*(\d{{1,2}})\s+((?:se|is|c'est)\s+\S.*|{_REMOVE}(?:\s+(?:l|li|sa|it))?\s*[.!]?)$", t)
+    if m and many and 1 <= int(m.group(1)) <= len(entries):
+        return int(m.group(1)) - 1, m.group(2).strip()
+    m = re.match(rf"(?i)^{_REMOVE}\s+(?:(?:liy|vant|acha|line|sale)\s+)?(\S.*?)(?:\s+(?:la|lan|an|a|nan))?\s*[.!]?$", t)
+    if m and norm_word(m.group(1)) not in ("l", "li", "sa", "yo", "it", "that", "them", "tout", "all"):
+        i = await _line_of(turn, entries, m.group(1))
+        return (i, "retire") if i is not None else None
+    if not many and t != text.strip() and _amount_said(t):
+        return 0, t                                      # "non, se 70 goud" to a read-back of one entry: its amount
+    words = t.split()
+    for i, e in enumerate(entries):                      # "Janèt se 500", "Janèt 500 goud", "Janèt retire"
+        name = (_person(e) or "").split()
+        if not name or len(words) <= len(name):
+            continue
+        if ledger.norm_name(" ".join(words[:len(name)])) != ledger.norm_name(" ".join(name)):
+            continue
+        rest = " ".join(words[len(name):])
+        if sum(1 for x in entries if _person(x) and ledger.norm_name(_person(x)) == ledger.norm_name(" ".join(name))) != 1:
+            return None
+        if _conv()._short(rest) in REMOVE_WORDS or _amount_said(rest):
+            return i, rest
+    return None
+
+
+def _amount_said(rest: str):
+    """(amount, currency words) when the words are a price and nothing else: "se 500", "500 goud", "= 2 mil"."""
+    d = " ".join(_prep(rest).replace("zzsep", " ").split())
+    d = re.sub(r"^(?:se te|sete|se|te|is|was|c'est|=|pou|for)\s+", "", d)
+    if not re.fullmatch(r"(?:\$ )?\d+(?:\.\d+)?(?: [a-z$]+){0,2}", d):
+        return None
+    got = price_answer(d)
+    return (got[0], got[1]) if got else None
+
+
+def _set_amount(e: Entry, amount: float, currency: str | None) -> bool:
+    part = e.sale or e.purchase
+    if part is not None:
+        part.total_amount, part.each_or_total = amount, False
+        part.currency_raw = currency or part.currency_raw
+        for it in part.items:
+            it.line_amount = it.unit_price = it.bundle_size = None
+        return True
+    if e.debt_payment is not None:
+        e.debt_payment.amount, e.debt_payment.clears_all = amount, False
+        e.debt_payment.currency_raw = currency or e.debt_payment.currency_raw
+        return True
+    if e.supplier is not None and e.supplier.action != "clear":
+        e.supplier.amount = amount
+        e.supplier.currency_raw = currency or e.supplier.currency_raw
+        return True
+    return False
+
+
+async def _change_line(turn, state: dict, entries: list[Entry], i: int, rest: str) -> bool:
+    """Carry out what she said about line i: remove it, give it a new amount, or read it again from her words."""
+    cv = _conv()
+    many = len(entries) > 1
+    short = cv._short(rest)
+    if short in REMOVE_WORDS or re.sub(r"\s+(?:l|li|sa|it)$", "", short) in REMOVE_WORDS:
+        return await _replace(turn, state, entries, i, [], C.t("review_removed", n=i + 1) if many else None)
+    got = _amount_said(rest)
+    if got and _set_amount(entries[i], *got):
+        state["skipped"] = {k: [w for w in v if w != "amount"] for k, v in state.get("skipped", {}).items()}
+        return await _replace(turn, state, entries, i, [entries[i]], C.t("review_changed", n=i + 1) if many else None)
+    new = await _reread(turn, rest)
+    if not new:
+        await turn.say(C.t("review_not_understood"))
+        return True
+    return await _replace(turn, state, entries, i, new, C.t("review_changed", n=i + 1) if many else None)
+
+
 async def _replace(turn, state: dict, entries: list[Entry], i: int, new: list[Entry], note: str | None) -> bool:
     entries[i:i + 1] = new
     kept = {}
@@ -416,17 +561,193 @@ async def _reread(turn, text: str) -> list[Entry]:
         return [] if any(e.kind == "unclear" for e in found) else found
     if not readable or quick.confidence < cv.LOW:
         return []
-    for e in found:                          # the rules match names without accents: put back what she wrote
+    for e in found:
         e.source_text = e.source_text or text
-        if e.sale and e.sale.customer_raw:
-            e.sale.customer_raw = notes._as_said([text], e.sale.customer_raw)
-        if e.debt_payment:
-            e.debt_payment.customer_raw = notes._as_said([text], e.debt_payment.customer_raw)
-        if e.supplier:
-            e.supplier.supplier_raw = notes._as_said([text], e.supplier.supplier_raw)
-        if e.purchase and e.purchase.supplier_raw:
-            e.purchase.supplier_raw = notes._as_said([text], e.purchase.supplier_raw)
+        _names_as_said(e, text)
     return found
+
+
+def _names_as_said(e: Entry, text: str | None) -> None:
+    """The rules match names without accents or capitals ("pol"): put back what she wrote ("Pòl")."""
+    if not text:
+        return
+    if e.sale and e.sale.customer_raw:
+        e.sale.customer_raw = notes._as_said([text], e.sale.customer_raw)
+    if e.debt_payment:
+        e.debt_payment.customer_raw = notes._as_said([text], e.debt_payment.customer_raw)
+    if e.supplier:
+        e.supplier.supplier_raw = notes._as_said([text], e.supplier.supplier_raw)
+    if e.purchase and e.purchase.supplier_raw:
+        e.purchase.supplier_raw = notes._as_said([text], e.purchase.supplier_raw)
+
+
+# ---------------------------------------------------------------------------
+# The read-back as a draft: what she sends while it is open
+
+
+def _state(turn) -> dict:
+    state = dict(turn.pending["payload"] or {})
+    state.pop("_next", None)
+    return state
+
+
+def _group(e: Entry) -> str:
+    return "sale" if e.kind in ("sale", "debt", "return") else e.kind
+
+
+async def _same_line(turn, entries: list[Entry], e: Entry, restated: bool) -> int | None:
+    """The line this entry says again: same kind of thing for the same person (and a product in common, when both
+    name goods). Without a person, only when she said she was correcting ("non, 3 diri 90")."""
+    who = ledger.norm_name(_person(e) or "")
+    goods = set(await _products(turn, e))
+    found = []
+    for i, x in enumerate(entries):
+        if x.kind == "unclear" or _group(x) != _group(e):
+            continue
+        if e.supplier is not None and x.supplier.action != e.supplier.action:
+            continue
+        theirs = set(await _products(turn, x))
+        other = ledger.norm_name(_person(x) or "")
+        if who and who == other and (not goods or not theirs or goods & theirs):
+            found.append(i)
+        elif restated and not who and not other and goods & theirs:
+            found.append(i)
+    return found[0] if len(found) == 1 else None
+
+
+async def _lines_with(turn, entries: list[Entry], e: Entry) -> list[int]:
+    """The lines, of any kind, that hold a product this entry names."""
+    goods = set(await _products(turn, e))
+    return [i for i, x in enumerate(entries) if goods and goods & set(await _products(turn, x))]
+
+
+def _bare(e: Entry) -> bool:
+    """Goods and an amount with nobody named: "3 diri 90". After "non" it corrects a line, whatever that line is."""
+    return e.kind == "sale" and e.sale is not None and not e.sale.customer_raw and not e.sale.on_credit
+
+
+async def _join(turn, state: dict, new: list[Entry], restated: bool, said: str | None = None) -> None:
+    """Entries said while the read-back is open: one said again takes the place of its line, the rest are added."""
+    entries = _load(state)
+    skipped = dict(state.get("skipped", {}))
+    told = []
+    for e in new:
+        e.source_text = e.source_text or said or turn.text
+        _names_as_said(e, e.source_text)
+        i = None if e.kind == "unclear" else await _same_line(turn, entries, e, restated)
+        if i is None and restated and _bare(e):
+            holds = await _lines_with(turn, entries, e)
+            if len(holds) == 1:              # "non, 1 galon lwil 1500": the goods and the amount of the line that has them
+                part = entries[holds[0]].sale or entries[holds[0]].purchase
+                part.items, part.total_amount, part.each_or_total = e.sale.items, e.sale.total_amount, False
+                part.currency_raw = e.sale.currency_raw or part.currency_raw
+                skipped.pop(str(holds[0]), None)
+                told.append(C.t("review_changed", n=holds[0] + 1))
+                continue
+        if i is None:
+            entries.append(e)
+            told.append(C.t("review_added", n=len(entries)))
+        else:
+            entries[i] = e
+            skipped.pop(str(i), None)
+            told.append(C.t("review_changed", n=i + 1))
+    state["entries"] = [x.model_dump(mode="json") for x in entries]
+    state["skipped"] = skipped
+    await _show(turn, state, whole=True, note=" ".join(dict.fromkeys(told)))
+
+
+async def _reask(turn, state: dict) -> str:
+    await turn.say(C.t("reask_generic", q=state["q"]) if state.get("q") else C.t("rephrase"))
+    return "done"
+
+
+async def interrupted(turn, r: ParseResult) -> str:
+    """A typed message that is not an answer, while a read-back is open. The read-back is never dropped for it.
+
+    "done"   it changed the read-back, or could not be read and the question was said again
+    "keep"   it is something else (one clear entry, a question, a command): the caller carries it out, then
+             puts the read-back back with put_back and says it is still open
+    "quiet"  the same, without the reminder (a thank-you, a greeting)"""
+    cv = _conv()
+    state = _state(turn)
+    entries = _load(state)
+    found = entries_of(r)
+    restated = bool(_CORRECTING.match(turn.text.strip()))
+    if found:
+        one_clear = len(found) == 1 and found[0].kind != "unclear" and not wanted(r)
+        if one_clear and not restated and await _same_line(turn, entries, found[0], False) is None:
+            return "keep"                    # one clear typed entry is saved at once, as it always is
+        if restated and len(found) == 1 and _bare(found[0]) and len(await _lines_with(turn, entries, found[0])) > 1:
+            return await _reask(turn, state)             # "non, 3 diri 90" with two lines of diri: which one?
+        await _join(turn, state, found, restated)
+        return "done"
+    c = r.correction
+    if r.type in ("correction", "void") and c is not None:
+        about_saved = c.target == "by_time" or bool(re.search(r"\b(denye|last|dernier|derniere)\b", norm_word(turn.text)))
+        if about_saved:
+            return "keep"                    # "anile vant 3:30 la", "anile dènye vant lan": a sale already saved
+        if c.target == "last":
+            i = 0 if len(entries) == 1 else None
+        else:
+            i = await _line_of(turn, entries, c.target_hint or c.product_from)
+            if i is None:
+                return "keep"                # names nothing in the read-back: about a sale already saved
+        if i is None:
+            return await _reask(turn, state)             # "retire l" with several lines: which one?
+        await _correct_line(turn, state, entries, i, r)
+        return "done"
+    if r.type == "other":
+        return "quiet" if cv._short(turn.text) in cv._NOT_AN_ANSWER else await _reask(turn, state)
+    return "keep"
+
+
+async def _correct_line(turn, state: dict, entries: list[Entry], i: int, r: ParseResult) -> None:
+    """A correction read by the parser ("non, Janèt se 500", "retire vyann nan"), applied to line i."""
+    c, e = r.correction, entries[i]
+    many = len(entries) > 1
+    if r.type == "void" or c.action == "void":
+        if many:
+            await _replace(turn, state, entries, i, [], C.t("review_removed", n=i + 1))
+        else:
+            await _close(turn, state, C.t("review_cancelled"))
+        return
+    part = e.sale or e.purchase
+    changed = False
+    if part is not None and c.new_items:
+        part.items, changed = list(c.new_items), True
+    if part is not None and c.product_to:
+        want = ledger.norm_name(c.product_from or "")
+        item = next((it for it in part.items if want and ledger.norm_name(it.product_raw) == want), part.items[0] if part.items else None)
+        if item is not None:
+            item.product_raw, item.product_guess, changed = c.product_to, None, True
+    if c.new_total is not None:
+        changed = _set_amount(e, c.new_total, c.currency_raw) or changed
+    elif c.currency_raw and part is not None:
+        part.currency_raw, changed = c.currency_raw, True
+    if not changed:
+        await _reask(turn, state)
+        return
+    await _replace(turn, state, entries, i, [e], C.t("review_changed", n=i + 1) if many else None)
+
+
+def held(pending: dict) -> dict:
+    """The open read-back as it stands, to be put back after something else was handled."""
+    return {k: v for k, v in (pending["payload"] or {}).items() if k != "_next"}
+
+
+async def put_back(turn, state: dict, quiet: bool) -> None:
+    """Something else was said and handled while the read-back was open: it is open again. When that something
+    opened a question of its own, the read-back waits behind it and is shown once the question is answered."""
+    cv = _conv()
+    q = state.get("q")
+    p = turn.pending
+    if p is not None:
+        turn.queue = [*turn.queue, {"kind": KIND, "payload": state}]
+        await cv.set_pending(turn, p["kind"], {k: v for k, v in (p["payload"] or {}).items() if k != "_next"})
+        return
+    await cv.set_pending(turn, KIND, {k: v for k, v in state.items() if k != "q"}, q)
+    if not quiet and q:
+        await turn.say(C.t("review_still_open") + "\n\n" + q)
 
 
 # ---------------------------------------------------------------------------

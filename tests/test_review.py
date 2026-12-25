@@ -159,11 +159,13 @@ async def test_the_number_of_a_line_lets_her_write_it_again(chat):
     assert await owes("Jan") == 90 and await owes("Mari") == 30
 
 
-async def test_a_new_message_takes_the_place_of_an_open_read_back(chat):
+async def test_one_clear_typed_entry_is_saved_at_once_and_the_read_back_stays_open(chat):
     await chat.say(NOTE)
-    assert "Got it ✓" in await chat.say("2 diri 60")                   # not yes, not no, not a line number
-    assert await saved() == (1, 0)
-    assert catalog.t("clarify_ok") in await chat.say("wi")             # nothing is waiting any more
+    r = await chat.say("2 diri 60")                                    # not yes, not no, not about a line
+    assert "Got it ✓" in r and await saved() == (1, 0)                 # saved at once, as a typed entry always is
+    assert catalog.t("review_still_open") in r and "Reply YES to save them all" in r
+    await chat.say("wi")                                               # the note was not thrown away
+    assert await saved() == (3, 1)
 
 
 # --- one question at a time, about the part that is unclear ------------------------------------------

@@ -107,7 +107,7 @@ async def handle_pending(turn) -> bool:
     if kind == "purchase_link_debt":
         return await _link_answer(turn, payload, d)
     if kind == "purchase_amount":
-        got = price_answer(d)
+        got = price_answer(re.sub(r"^(?:non|no|nan) (?=(?:se |se te )?\$? ?\d)", "", d))    # "non, se 3500": still the price
         if got:
             amount, cur, credit = got
             hint = re.search(DAY_PHRASE, d)

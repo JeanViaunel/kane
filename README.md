@@ -85,7 +85,8 @@ A note is one message, typed or spoken, and it can report several things at once
    did not understand (quoted, "write it another way, or PASE"), a price that could be each or for all (CHAK or TOUT),
    a credit with no name, an entry with no amount. The seller can answer PASE to leave a part out.
 4. **A typed answer decides.** WI saves every line, NON saves nothing, and a line number lets the seller rewrite
-   that line or answer RETIRE to drop it. A spoken yes never saves anything.
+   that line or answer RETIRE to drop it. A spoken yes never saves anything. Anything else she says changes the
+   read-back or is handled beside it (see "While a read-back is open").
 5. **Each entry is saved through the same code as a single message** (stock, customer balance, supplier debt), all
    under the note's own message, so a correction or a cancel still finds them. Follow-up questions an entry raises
    (same customer? which currency?) are asked one after the other, never dropped.
@@ -100,6 +101,33 @@ What goes where:
 | A voice note that is a command or a question (cancel, settings, "how much today?") | Reads the heard words back ("Mwen tande: ..."), as before |
 | A voice note that answers Kanè's open question | Reads the heard words back, as before |
 | A voice note while the model is not answering (the backup rules reader took over) | Reads the heard words back and reads the note again on a typed WI; a long one (over 25 words) gets "send each sale, purchase or debt on its own" |
+
+### While a read-back is open
+
+The read-back is a draft the seller can keep talking to. Until she types WI or NON, nothing she sends throws it
+away (`kane/review.py`: `answer`, `interrupted`, `put_back`):
+
+| She sends | Kanè does |
+|---|---|
+| `retire liy 2`, `2 retire`, `retire Jan`, `retire lwil la` | Removes that line and shows the list again |
+| `liy 3 se 500 goud`, `Jan se 90`, `non, Jan se 90 goud` | Gives that line the new amount |
+| `liy 2: Jan pran 3 diri a kredi 90`, or the entry said again for the same person and product | Puts the new entry in the place of that line |
+| `non, 1 galon lwil 1500` | Corrects the one line that has that product (two lines with it: the question is said again, nothing is guessed) |
+| Another voice note, or a typed note with several entries | Adds its entries as new lines |
+| One clear typed entry (`2 diri 60`) | Saves it at once, as always, then says the note is not saved yet and shows it again |
+| A question or a command (`konbyen m fè jodi a?`) | Answers it, then shows the read-back again. If the answer opens a question of its own, the read-back waits behind it |
+| A spoken change (`retire liy de`) | Reads the heard words back; a typed WI applies it to the read-back |
+| Words Kanè cannot read | Says the open question again |
+
+With a model, a correction in free words ("an reyalite Mari se 50") comes back as a `correction` that names the line
+by its number, its person or its product (prompt rule 28) and is applied the same way. The model is shown the lines
+of the read-back together with the open question (`conversation._open_question`).
+
+### After a note is saved
+
+- `retire l` after a note that saved several sales asks which one (the customer is named on each line). `anile dènye a`
+  still cancels the last one without a question.
+- A cancel or a fix that names the customer finds her sale: `anile vant Mari a`, `non, Jan se 90 goud`.
 
 A day the customer promised to pay ("l ap peye jedi") is turned into a real date in the seller's time zone
 (`ledger.due_date_from_hint`: a weekday means the next such day, never today) and stored on the debt
