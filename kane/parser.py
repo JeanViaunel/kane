@@ -31,7 +31,7 @@ from .schema import INTENTS, MESSAGE_TYPES, PARSE_SCHEMA, DebtPayment, ParseResu
 
 log = logging.getLogger("kane.parser")
 
-PROMPT_VERSION = "p9-2026-12-22"
+PROMPT_VERSION = "p10-2026-12-25"
 
 # USD per million tokens (Dec 2026 list prices; Haiku prices are for prompts up to 100K tokens).
 PRICES = {
@@ -168,6 +168,14 @@ Rules:
     m" or "l ap peye pita" it is a credit sale: on_credit true and customer_raw X. When she says when the customer
     will pay ("l ap peye jedi", "fen mwa a"), copy those words to due_hint. A purchase she says she paid ("m peye
     l kach") has on_credit false. Voice transcripts mishear small words: "nan menm" is usually "nan men m" (from me).
+28. When the pending question shows numbered entries she has not confirmed yet ("Men sa m konprann: 1. ... 2. ...",
+    "Here is what I understood"), her message is about that list unless it plainly starts something else:
+    - she changes one line ("non, Janèt se 500", "liy 2 se 300 goud", "se pa vyann, se pwa"): type correction, action
+      edit, target by_description, target_hint = the number of the line when she says it ("2"), else the person or
+      the product of that line; new_total, product_from / product_to or new_items carry the change;
+    - she removes one ("retire Tiandré", "wete liy 3"): type void, target by_description, the same target_hint;
+    - she adds something or says one entry again in full: return that entry alone (sale, debt, purchase, ...).
+    Never return the listed entries again, and never take an amount from the list: only from her new message.
 
 Seeded products (canonical: aliases):
 {lexicon}

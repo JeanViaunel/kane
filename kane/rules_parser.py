@@ -154,6 +154,13 @@ class RulesParser:
         """One message. A note that starts two things or more ("m achte ... Jan pran ... a kredi") is read part by
         part (notes.py) and comes back as type "multi"; everything else is read as one thing."""
         from . import notes
+        from .schema import entries_of
+        if pending_kind == "note_review":
+            # "non, Jan pran 3 diri a kredi 90" to a read-back: the entry said again, not a customer called "Non Jan".
+            m = re.match(r"(?i)\s*(?:non|no|nan)\b[\s,.:;!-]+(?=\S)", text)
+            again = self.parse(text[m.end():], None) if m else None
+            if again is not None and again.type != "price_statement" and entries_of(again):
+                return again
         raw_norm = norm_word(text)
         r = None
         if not self._prompt_answer(raw_norm, "", None):
@@ -313,6 +320,18 @@ class RulesParser:
         if m:
             return ParseResult(type="correction", confidence=0.85,
                                correction=Correction(action="edit", target="last", new_total=float(m.group(1))))
+        cur = r"(?: (goud|g|htg|dola(?: ameriken| ayisyen)?|\$|us|usd))?"
+        # 'non se 80 pa 60': the amount was wrong
+        m = re.fullmatch(rf"(?:non|no|nan) (?:(?:se te|sete|se|it was|was|c'etait) )?(\d+(?:\.\d+)?){cur} (?:pa|not|pas) \d+(?:\.\d+)?(?: [a-z$]+)?", d)
+        if m:
+            return ParseResult(type="correction", confidence=0.88,
+                               correction=Correction(action="edit", target="last", new_total=float(m.group(1)), currency_raw=m.group(2)))
+        # 'non, Janèt se 500': the amount of the sale that names her (or that product)
+        m = re.fullmatch(rf"(?:non|no|nan) ([a-z][a-z' ]{{0,30}}?) (?:se te|sete|se|te|was|is) (\d+(?:\.\d+)?){cur}", d)
+        if m and m.group(1) not in ("li", "l", "sa", "it", "that", "pri", "price"):
+            return ParseResult(type="correction", confidence=0.85,
+                               correction=Correction(action="edit", target="by_description", target_hint=m.group(1).strip(),
+                                                     new_total=float(m.group(2)), currency_raw=m.group(3)))
         return None
 
     def _payment(self, n: str, d: str) -> ParseResult | None:
@@ -333,6 +352,23 @@ class RulesParser:
         return None
 
     def _credit_sale(self, n: str, d: str) -> ParseResult | None:
+        # 'Pòl dwe m 200 pou 4 sik': what he owes, and what for
+        m = re.match(r"^([a-z][a-z' ]{0,30}?) (?:dwe|owes) (?:m|mwen|me) (\d+(?:\.\d+)?)(?: (goud|g|htg|dola(?: ameriken| ayisyen)?|\$|us|usd))? "
+                     r"(?:pou|for) (\d.*)$", d)
+        if m and m.group(1) not in ("m", "mwen", "i", "nou"):
+            sale = self._sale(m.group(4))
+            if sale is not None and len(sale.sales) == 1 and sale.sales[0].items and sale.sales[0].total_amount is None \
+                    and not any(it.line_amount for it in sale.sales[0].items):
+                s = sale.sales[0]
+                s.on_credit, s.customer_raw, s.total_amount, s.currency_raw = True, m.group(1).strip(), float(m.group(2)), m.group(3)
+                return ParseResult(type="debt", confidence=min(sale.confidence, 0.9), sales=[s])
+        # 'Pòl dwe m 200', 'Anna dwe m $500 ht', 'Alis dwe 60 ankò': a debt with no goods named
+        m = re.fullmatch(r"([a-z][a-z' ]{0,30}?) (?:dwe|owes)(?: (?:m|mwen|me))? " + tools_parser.PRE_NUM
+                         + r"(?: (?:anko|encore|more|again))?", d)
+        if m and m.group(1) not in ("m", "mwen", "mw", "i", "nou", "li", "l", "yo"):
+            return ParseResult(type="debt", confidence=0.88, sales=[Sale(
+                total_amount=float(m.group(3)), currency_raw=tools_parser._cur_words(m.group(2), m.group(4)),
+                on_credit=True, customer_raw=m.group(1).strip())])
         if not re.search(r"\b(kredi|credit|a kredi|on credit|kont)\b", d):
             return None
         customer = None
@@ -492,6 +528,7 @@ class RulesParser:
         qty: float | None = None
         unit: str | None = None
         each_next = False               # "chak" was said: the next amount is the price of one unit
+        no_qty: set[int] = set()        # items named without a quantity (counted as 1 until one is said)
         k = 0
         while k < len(toks):
             tk = toks[k]
@@ -523,6 +560,12 @@ class RulesParser:
                         items.append(Item(product_raw=after[1], product_guess=after[2], quantity=v, unit=unit,
                                           line_amount=price, bundle_size=v if v > 1 else None))
                         k += 4
+                    elif items and id(items[-1]) in no_qty and items[-1].line_amount is None:
+                        # 'espageti 2 pou 70': the product was named first
+                        items[-1].quantity, items[-1].line_amount = v, price
+                        items[-1].bundle_size = v if v > 1 else None
+                        no_qty.discard(id(items[-1]))
+                        k += 3
                     else:
                         items.append(Item(product_raw="?", quantity=v, line_amount=price, bundle_size=v if v > 1 else None))
                         conf = min(conf, 0.7)
@@ -565,6 +608,10 @@ class RulesParser:
                     items[-1].unit_price = nxt[1]       # 'chak mamit pou 150', '3 mamit diri pou 150 goud chak'
                     each_next = False
                     k += 2
+                elif len(items) > 1 and nxt and nxt[0] == "num" and not any(it.line_amount or it.unit_price for it in items) \
+                        and not any(t[0] in ("prod", "num") for t in toks[k + 2:]):
+                    trailing.append(nxt[1])             # '2 rice and 1 oil for 100': one amount for all of it
+                    k += 2
                 elif items and nxt and nxt[0] == "num" and items[-1].line_amount is None:
                     items[-1].line_amount = nxt[1]
                     if items[-1].quantity > 1:
@@ -577,6 +624,8 @@ class RulesParser:
                     items[-1].product_raw, items[-1].product_guess = tk[1], tk[2]
                 else:
                     items.append(Item(product_raw=tk[1], product_guess=tk[2], quantity=qty if qty is not None else 1, unit=unit))
+                    if qty is None:
+                        no_qty.add(id(items[-1]))
                 qty, unit = None, None
                 k += 1
         if qty is not None:

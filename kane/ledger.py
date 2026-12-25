@@ -386,6 +386,10 @@ async def find_target(conn, seller_id, target: str = "last", hint: str | None = 
             items = await event_items(conn, r["id"])
             if any(want in (i["product_norm"], norm_name(i["product_raw"])) for i in items):
                 return r
+        # "anile vant Janèt la", "non, Janèt se 500": the sale that names this customer
+        for r in rows:
+            if r["customer_id"] and want == await fetchval(conn, "select name_norm from customers where id = %s", (r["customer_id"],)):
+                return r
         # the canonical name may differ from what the seller wrote
         pid, pnorm = await resolve_product(conn, seller_id, want)
         for r in rows:
