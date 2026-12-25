@@ -326,9 +326,27 @@ class RulesParser:
         if m:
             return ParseResult(type="correction", confidence=0.88,
                                correction=Correction(action="edit", target="last", new_total=float(m.group(1)), currency_raw=m.group(2)))
+        # 'non, se 70 goud', 'se te 70', 'non 70': it was 70 (not a price for a product called "non")
+        no, was = r"(?:non|no|nan)", r"(?:se te|sete|se|it was|was|c'etait)"
+        m = re.fullmatch(rf"(?:{no} (?:(?:li|l|sa|it) )?{was} |{no} |{was} )(\d+(?:\.\d+)?){cur}", d)
+        if m:
+            return ParseResult(type="correction", confidence=0.88,
+                               correction=Correction(action="edit", target="last", new_total=float(m.group(1)), currency_raw=m.group(2)))
+        # 'non, se te 3 diri': it was 3 rice
+        m = re.fullmatch(rf"(?:{no} )?(?:se te|sete|it was|was|c'etait) (\d.*[a-z].*)", d) or re.fullmatch(rf"{no} se (\d.*[a-z].*)", d)
+        if m and not re.search(r"\b(pa|not|pas)\b", m.group(1)):
+            again = self._sale(m.group(1))
+            if again is not None and len(again.sales) == 1 and again.sales[0].items and again.confidence >= 0.85:
+                one = again.sales[0]
+                total = one.total_amount if one.total_amount is not None else \
+                    (sum(it.line_amount for it in one.items) if all(it.line_amount for it in one.items) else None)
+                return ParseResult(type="correction", confidence=0.85, correction=Correction(
+                    action="edit", target="last", new_total=total, currency_raw=one.currency_raw,
+                    new_items=[Item(product_raw=it.product_raw, product_guess=it.product_guess, quantity=it.quantity, unit=it.unit)
+                               for it in one.items]))
         # 'non, Janèt se 500': the amount of the sale that names her (or that product)
-        m = re.fullmatch(rf"(?:non|no|nan) ([a-z][a-z' ]{{0,30}}?) (?:se te|sete|se|te|was|is) (\d+(?:\.\d+)?){cur}", d)
-        if m and m.group(1) not in ("li", "l", "sa", "it", "that", "pri", "price"):
+        m = re.fullmatch(rf"{no} ([a-z][a-z' ]{{0,30}}?) (?:se te|sete|se|te|was|is) (\d+(?:\.\d+)?){cur}", d)
+        if m and m.group(1) not in ("pri", "price"):
             return ParseResult(type="correction", confidence=0.85,
                                correction=Correction(action="edit", target="by_description", target_hint=m.group(1).strip(),
                                                      new_total=float(m.group(2)), currency_raw=m.group(3)))

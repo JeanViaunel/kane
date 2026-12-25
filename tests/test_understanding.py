@@ -65,3 +65,21 @@ def test_no_and_an_entry_said_again_to_a_read_back_is_that_entry():
     assert r.type == "debt" and r.sales[0].customer_raw == "jan"          # not a customer called "non jan"
     assert read("non", "note_review").type == "prompt_answer"
     assert read("non, Jan se 90 goud", "note_review").type == "correction"
+
+
+@pytest.mark.parametrize("text,total,currency", [("non, se 70 goud", 70, "goud"), ("non se 70", 70, None), ("se te 70", 70, None),
+                                                 ("non 70", 70, None), ("non, 70 goud", 70, "goud"), ("non li se 70", 70, None)])
+def test_no_it_was_70_corrects_the_last_sale_and_is_not_a_price_for_a_product_called_non(text, total, currency):
+    r = read(text)
+    c = r.correction
+    assert r.type == "correction" and (c.action, c.target, c.new_total, c.currency_raw) == ("edit", "last", total, currency)
+
+
+def test_no_it_was_3_rice_corrects_the_goods():
+    c = read("non, se te 3 diri 90").correction
+    assert [(i.product_guess, i.quantity) for i in c.new_items] == [("diri", 3)] and c.new_total == 90
+    assert read("non, se te lwil pa diri").correction.product_to == "lwil"     # the older form still reads the same
+
+
+def test_a_bare_amount_and_a_yes_are_not_corrections():
+    assert read("70 goud").type == "sale" and read("wi se sa").type == "prompt_answer" and read("non mèsi").type == "prompt_answer"

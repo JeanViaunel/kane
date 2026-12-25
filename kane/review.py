@@ -466,6 +466,8 @@ async def _in_words(turn, entries: list[Entry], text: str) -> tuple[int, str] | 
     if m and norm_word(m.group(1)) not in ("l", "li", "sa", "yo", "it", "that", "them", "tout", "all"):
         i = await _line_of(turn, entries, m.group(1))
         return (i, "retire") if i is not None else None
+    if not many and t != text.strip() and _amount_said(t):
+        return 0, t                                      # "non, se 70 goud" to a read-back of one entry: its amount
     words = t.split()
     for i, e in enumerate(entries):                      # "Janèt se 500", "Janèt 500 goud", "Janèt retire"
         name = (_person(e) or "").split()

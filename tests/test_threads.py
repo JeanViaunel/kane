@@ -221,3 +221,20 @@ async def test_a_debt_said_without_goods_is_a_debt_for_the_backup_reader_too(cha
     r = await chat.say("Jan dwe m 200 goud")
     assert "Jan owes 200 gourdes" in r and await owes("Jan") == 200
     assert await qval("select count(*) from sale_events where on_credit") == 1
+
+
+async def test_no_it_is_70_fixes_the_last_sale_for_the_backup_reader_too(chat):
+    """It was saved as the price of a product called "non"."""
+    await chat.say("2 diri 60")
+    r = await chat.say("non, se 70 goud")
+    assert "Fixed ✓" in r and "70 gourdes" in r
+    assert float(await qval("select total_amount from sale_events where status = 'active'")) == 70
+    assert await qval("select count(*) from sale_events") == 1
+
+
+async def test_no_it_is_70_to_a_read_back_of_one_entry_changes_its_amount(chat, listen):
+    await listen(chat, "Mwen vann de mamit diri pou san goud.")
+    r = await chat.say("non, se 70 goud")
+    assert r == "I understood: Sale: 2 mamit diri = 70 gourdes. Is that right? Reply YES or NO."
+    await chat.say("wi")
+    assert float(await qval("select total_amount from sale_events")) == 70
