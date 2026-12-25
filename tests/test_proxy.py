@@ -17,7 +17,7 @@ import sys
 import httpx
 import pytest
 
-from kane import export, ops
+from kane import clock, export, ops
 from kane.db import fetchval, transaction
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -84,6 +84,7 @@ async def proxy(request, tmp_path, app_port):
 
 async def test_every_kind_of_link_kane_sends_gets_through_the_proxy(chat, proxy):
     base, log = proxy
+    clock.set_now(None)        # the app under test runs in its own process on the real clock, so the links must too
     await chat.send("2 diri 60")
     async with transaction() as c:
         sid = await fetchval(c, "select id from sellers")
